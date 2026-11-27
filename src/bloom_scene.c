@@ -35,6 +35,7 @@ typedef struct {
     BloomConstraintSpec cspec;
     BloomObjectState48 world_state;
     bool synced;
+    bool has_children;
 } ObjectSlot;
 
 typedef struct {
@@ -86,6 +87,7 @@ struct BloomScene {
     /* Generational SlotMap for 3D objects */
     ObjectSlot *objs;
     uint32_t obj_cap;
+    uint32_t next_fresh_obj;
     uint32_t *free_obj_slots;
     uint32_t free_obj_cnt, free_obj_cap;
 
@@ -258,6 +260,7 @@ BloomScene *bloom_scene_create(void) {
     memset(&s->objs[0], 0, sizeof(ObjectSlot));
     s->objs[0].alive = false;
     s->objs[0].gen = 0u;
+    s->next_fresh_obj = 1u;
     /* Mark slots 1..obj_cap-1 unused: allocate sequentially on demand */
     if (!grow_array((void **)&s->uis, &s->ui_cap, 32u, sizeof(UiSlot))) {
         bloom_scene_destroy(s);
@@ -419,12 +422,14 @@ static uint32_t alloc_obj_slot(BloomScene *s) {
     if (s->free_obj_cnt > 0u) {
         return s->free_obj_slots[--s->free_obj_cnt];
     }
-    for (uint32_t i = 1u; i < s->obj_cap; ++i) {
-        if (!s->objs[i].alive && s->objs[i].gen == 0u) return i;
+    if (s->next_fresh_obj == 0u) s->next_fresh_obj = 1u;
+    if (s->next_fresh_obj < s->obj_cap) {
+        return s->next_fresh_obj++;
     }
     uint32_t old_cap = s->obj_cap;
-    if (!grow_array((void **)&s->objs, &s->obj_cap, old_cap + 32u, sizeof(ObjectSlot))) return 0u;
+    if (!grow_array((void **)&s->objs, &s->obj_cap, old_cap + 64u, sizeof(ObjectSlot))) return 0u;
     memset(s->objs + old_cap, 0, (size_t)(s->obj_cap - old_cap) * sizeof(ObjectSlot));
+    s->next_fresh_obj = old_cap + 1u;
     return old_cap;
 }
 
@@ -497,9 +502,13 @@ bool bloom_scene_destroy_object(BloomScene *s, BloomHandle h) {
     ObjectSlot *o = get_obj_mut(s, h);
     if (!o) return false;
     uint32_t idx = handle_index(h);
+    bool scan_children = o->has_children;
     o->alive = false;
-    for (uint32_t i = 1u; i < s->obj_cap; ++i) {
-        if (s->objs[i].alive && s->objs[i].parent == h) s->objs[i].parent = BLOOM_HANDLE_NULL;
+    o->has_children = false;
+    if (scan_children) {
+        for (uint32_t i = 1u; i < s->obj_cap; ++i) {
+            if (s->objs[i].alive && s->objs[i].parent == h) s->objs[i].parent = BLOOM_HANDLE_NULL;
+        }
     }
     if (grow_array((void **)&s->free_obj_slots, &s->free_obj_cap, s->free_obj_cnt + 1u, sizeof(uint32_t))) {
         s->free_obj_slots[s->free_obj_cnt++] = idx;
@@ -519,7 +528,11 @@ BloomHandle bloom_scene_find_object_by_key(const BloomScene *s, uint64_t key) {
 bool bloom_scene_set_parent(BloomScene *s, BloomHandle child, BloomHandle parent) {
     ObjectSlot *c = get_obj_mut(s, child);
     if (!c) return false;
-    if (parent != BLOOM_HANDLE_NULL && !get_obj_const(s, parent)) return false;
+    if (parent != BLOOM_HANDLE_NULL) {
+        ObjectSlot *p = get_obj_mut(s, parent);
+        if (!p) return false;
+        p->has_children = true;
+    }
     c->parent = parent;
     s->state_dirty = true;
     return true;

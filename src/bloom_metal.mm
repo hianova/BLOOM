@@ -769,8 +769,16 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
                                               options:MTLResourceStorageModePrivate];
     }
 
+    uint32_t max_tri = BLOOM_CLUSTER_TRI;
+    if (mh_cnt > 0u && mh_ptr) {
+        uint16_t mt = 1u;
+        for (uint32_t mi = 0u; mi < mh_cnt; ++mi) {
+            if (mh_ptr[mi].tri_cnt > mt) mt = mh_ptr[mi].tri_cnt;
+        }
+        max_tri = std::min<uint32_t>(BLOOM_CLUSTER_TRI, mt);
+    }
     uint32_t *ia = static_cast<uint32_t *>(g->ind_args[s].contents);
-    ia[0] = BLOOM_CLUSTER_TRI * 3u;
+    ia[0] = max_tri * 3u;
     ia[1] = 0u; ia[2] = 0u; ia[3] = 0u; ia[4] = 0u;
 
     BloomFrameUniforms u{};
