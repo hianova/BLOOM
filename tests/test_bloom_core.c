@@ -1,4 +1,5 @@
 #include "bloom_scene.h"
+#include "bloom_stream.h"
 #include "bloom_wire.h"
 
 #include <assert.h>
@@ -295,11 +296,88 @@ static void test_blmw_wire_codecs(void) {
            pbr_len, rep_len);
 }
 
+static uint32_t stream_count_alive(BloomScene *sc) {
+    bloom_scene_sync_transforms(sc);
+    uint32_t alive = 0u;
+    uint32_t n = bloom_scene_get_object_slot_count(sc);
+    for (uint32_t i = 0u; i < n; ++i) {
+        BloomObjectMeta m;
+        if (bloom_scene_get_object_meta(sc, i, &m)) alive++;
+    }
+    return alive;
+}
+
+typedef struct {
+    uint16_t tpl_id;
+} StreamTestCtx;
+
+static void stream_test_populate(BloomChunkGrid *grid, int32_t cx, int32_t cz,
+                                 uint64_t chunk_seed, void *userdata) {
+    const StreamTestCtx *st = (const StreamTestCtx *)userdata;
+    float q_id[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float sc[3] = {1.0f, 1.0f, 1.0f};
+    /* 224 instances per chunk -> 49 * 224 = 10,976 live streamed instances */
+    for (uint32_t i = 0u; i < 224u; ++i) {
+        uint64_t h = chunk_seed ^ ((uint64_t)i * 0x9E3779B97F4A7C15ULL);
+        float px = (float)cx * 64.0f + (float)(i & 15u) * 3.8f;
+        float pz = (float)cz * 64.0f + (float)(i >> 4u) * 3.8f;
+        float pos[3] = {px, (float)((h >> 8u) & 7u) * 0.5f, pz};
+        bloom_stream_add_instance(grid, st->tpl_id, 0u, pos, q_id, sc, 0xFFFFFFFFu);
+    }
+}
+
+static void test_chunk_streaming(void) {
+    BloomScene *sc = bloom_scene_create();
+    assert(sc != NULL);
+    BloomMeshletHeader32 hdr;
+    BloomVtx12 verts[BLOOM_CLUSTER_VTX];
+    uint8_t lidx[84u * 3u];
+    build_sample_meshlet(&hdr, verts, lidx);
+    uint16_t tid = bloom_scene_add_template(sc, "city_block", 1u, &hdr, verts, lidx, 84u * 3u);
+    assert(tid != UINT16_MAX);
+
+    StreamTestCtx sctx = {tid};
+    BloomChunkGridConfig cfg = {0};
+    cfg.chunk_size_m = 64.0f;
+    cfg.active_radius_chunks = 3; /* 7x7 = 49 chunks */
+    cfg.max_active_chunks = 64u;
+    cfg.world_seed64 = UINT64_C(0x4E454F4E43495459);
+    cfg.populate_cb = stream_test_populate;
+    cfg.userdata = &sctx;
+
+    BloomChunkGrid *grid = bloom_stream_create(&cfg);
+    assert(grid != NULL);
+    uint32_t tr0 = bloom_stream_update(grid, sc, 0.0f, 0.0f);
+    assert(tr0 == 49u);
+    BloomChunkGridStats st = bloom_stream_get_stats(grid);
+    assert(st.active_chunks == 49u && st.active_instances == 10976u);
+    assert(stream_count_alive(sc) == 10976u);
+
+    /* Move 1 chunk right (+X): 7 old unloaded, 7 new loaded */
+    uint32_t tr1 = bloom_stream_update(grid, sc, 72.0f, 0.0f);
+    assert(tr1 == 14u);
+    st = bloom_stream_get_stats(grid);
+    assert(st.active_chunks == 49u && st.active_instances == 10976u);
+    assert(st.total_chunks_unloaded == 7u && st.total_chunks_loaded == 56u);
+    assert(stream_count_alive(sc) == 10976u);
+
+    /* Jump far away: all 49 replaced cleanly */
+    uint32_t tr2 = bloom_stream_update(grid, sc, 1024.0f, -1024.0f);
+    assert(tr2 == 98u);
+    assert(stream_count_alive(sc) == 10976u);
+
+    bloom_stream_destroy(grid, sc);
+    assert(stream_count_alive(sc) == 0u);
+    bloom_scene_destroy(sc);
+    printf("  [PASS] BloomChunkGrid 49-chunk / 10,976-instance streaming + 0-leak teardown\n");
+}
+
 int main(int argc, char **argv) {
     printf("=== BLOOM vNext Core C17 Unit & Importer Integration Tests ===\n");
     test_bobj_codecs();
     test_blmw_wire_codecs();
     test_scene_handles_hierarchy_projections_and_ui();
+    test_chunk_streaming();
     for (int i = 1; i + 1 < argc; ++i) {
         if (strcmp(argv[i], "--imported-bobc") == 0) test_imported_bobc(argv[i + 1]);
         if (strcmp(argv[i], "--imported-blmw") == 0) {
