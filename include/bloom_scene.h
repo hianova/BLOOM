@@ -284,14 +284,20 @@ uint32_t bloom_scene_get_clips(const BloomScene *scene, const BloomClipRect **ou
 uint32_t bloom_scene_get_text_runs(const BloomScene *scene, const BloomTextRun **out_ptr);
 uint32_t bloom_scene_get_sprites(const BloomScene *scene, const BloomSpriteInst **out_ptr);
 
-/** Milestone 2 Track 2B Materials & Lights */
+/** Milestone 2 Track 2B Materials, Lights & Environment */
 uint16_t bloom_scene_add_material(BloomScene *scene, const BloomMaterial32 *mat);
+bool bloom_scene_update_material(BloomScene *scene, uint16_t mat_id, const BloomMaterial32 *mat);
 bool bloom_scene_set_object_material(BloomScene *scene, BloomHandle obj, uint16_t mat_id);
+bool bloom_scene_set_object_vtx_mat(BloomScene *scene, BloomHandle obj, bool enabled);
+bool bloom_scene_set_object_wave(BloomScene *scene, BloomHandle obj, bool enabled, float amp, float freq);
 uint32_t bloom_scene_add_light(BloomScene *scene, const BloomLight32 *light);
+bool bloom_scene_update_light(BloomScene *scene, uint32_t light_idx, const BloomLight32 *light);
 void bloom_scene_clear_lights(BloomScene *scene);
 uint32_t bloom_scene_get_materials(const BloomScene *scene, const BloomMaterial32 **out_ptr);
 uint32_t bloom_scene_get_lights(const BloomScene *scene, const BloomLight32 **out_ptr);
 bool bloom_scene_has_pbr_objects(const BloomScene *scene);
+void bloom_scene_set_environment(BloomScene *scene, const BloomEnvironment *env);
+BloomEnvironment bloom_scene_get_environment(const BloomScene *scene);
 
 /** Visual Presentation Timeline */
 void bloom_timeline_clear(BloomScene *scene);

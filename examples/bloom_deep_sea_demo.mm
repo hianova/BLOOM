@@ -1,5 +1,6 @@
 #include "bloom_gpu.h"
 #include "bloom_host.h"
+#include "bloom_mesh_builder.h"
 #include "bloom_scene.h"
 
 #include <algorithm>
@@ -346,121 +347,20 @@ static void gen_wood_textures(std::vector<uint8_t> &alb, std::vector<uint8_t> &n
 }
 
 /* ============================================================================
- * Meshlet Grid Builder (8x7 vertices = 56 vtx, 84 tri per meshlet)
+ * Grid Normal Helper + Procedural Scene Geometry Templates (via BloomMeshBuilder)
  * ============================================================================ */
-
-struct MeshData {
-    std::vector<BloomMeshletHeader32> hdrs;
-    std::vector<BloomVtx12> verts;
-    std::vector<uint8_t> lidx;
-};
-
-static uint16_t register_grid_template(BloomScene *sc, const char *name,
-                                       uint32_t patches_u, uint32_t patches_v,
-                                       const std::vector<float> &pos_xyz,
-                                       const std::vector<float> &nrm_xyz,
-                                       const std::vector<float> &uv_st,
-                                       const std::vector<uint8_t> &joint_ids,
-                                       bool per_patch_uv) {
-    uint32_t nu = patches_u * 7u + 1u;
-    MeshData md;
-    md.hdrs.resize((size_t)patches_u * patches_v);
-    md.verts.resize((size_t)patches_u * patches_v * BLOOM_CLUSTER_VTX);
-    md.lidx.resize(84u * 3u);
-
-    uint32_t it = 0u;
-    for (uint32_t iy = 0u; iy < 6u; ++iy) {
-        for (uint32_t ix = 0u; ix < 7u; ++ix) {
-            uint8_t i0 = (uint8_t)(iy * 8u + ix);
-            uint8_t i1 = (uint8_t)(i0 + 1u);
-            uint8_t i2 = (uint8_t)(i0 + 8u);
-            uint8_t i3 = (uint8_t)(i2 + 1u);
-            md.lidx[it * 3u + 0u] = i0; md.lidx[it * 3u + 1u] = i2; md.lidx[it * 3u + 2u] = i1;
-            ++it;
-            md.lidx[it * 3u + 0u] = i1; md.lidx[it * 3u + 1u] = i2; md.lidx[it * 3u + 2u] = i3;
-            ++it;
-        }
-    }
-
-    uint32_t m = 0u;
-    for (uint32_t qm = 0u; qm < patches_v; ++qm) {
-        for (uint32_t pm = 0u; pm < patches_u; ++pm) {
-            float cx = 0.0f, cy = 0.0f, cz = 0.0f;
-            float px_arr[56], py_arr[56], pz_arr[56];
-            for (uint32_t iy = 0u; iy < 7u; ++iy) {
-                uint32_t gv = qm * 6u + iy;
-                for (uint32_t ix = 0u; ix < 8u; ++ix) {
-                    uint32_t gu = pm * 7u + ix;
-                    size_t gidx = (size_t)gv * nu + gu;
-                    float x = clampf(pos_xyz[gidx * 3u + 0u], -1.5f, 1.5f);
-                    float y = clampf(pos_xyz[gidx * 3u + 1u], -1.5f, 1.5f);
-                    float z = clampf(pos_xyz[gidx * 3u + 2u], -1.5f, 1.5f);
-                    float nx = nrm_xyz[gidx * 3u + 0u];
-                    float ny = nrm_xyz[gidx * 3u + 1u];
-                    float nz = nrm_xyz[gidx * 3u + 2u];
-                    float nlen = sqrtf(nx * nx + ny * ny + nz * nz);
-                    if (nlen < 1e-6f) { nx = 0.0f; ny = 1.0f; nz = 0.0f; nlen = 1.0f; }
-                    nx /= nlen; ny /= nlen; nz /= nlen;
-
-                    uint32_t lslot = iy * 8u + ix;
-                    px_arr[lslot] = x; py_arr[lslot] = y; pz_arr[lslot] = z;
-                    cx += x; cy += y; cz += z;
-
-                    BloomVtx12 &v = md.verts[(size_t)m * BLOOM_CLUSTER_VTX + lslot];
-                    v.pos_unorm16[0] = bloom_pack_pos_unorm16(x, BLOOM_LOCAL_BOX_LO, BLOOM_LOCAL_BOX_SPAN);
-                    v.pos_unorm16[1] = bloom_pack_pos_unorm16(y, BLOOM_LOCAL_BOX_LO, BLOOM_LOCAL_BOX_SPAN);
-                    v.pos_unorm16[2] = bloom_pack_pos_unorm16(z, BLOOM_LOCAL_BOX_LO, BLOOM_LOCAL_BOX_SPAN);
-                    bloom_oct_encode(nx, ny, nz, v.oct_norm);
-                    if (per_patch_uv) {
-                        v.uv_u8[0] = to_u8((float)ix / 7.0f);
-                        v.uv_u8[1] = to_u8((float)iy / 6.0f);
-                    } else {
-                        v.uv_u8[0] = to_u8(uv_st[gidx * 2u + 0u]);
-                        v.uv_u8[1] = to_u8(uv_st[gidx * 2u + 1u]);
-                    }
-                    v.joint_id = joint_ids[gidx];
-                    v.mat_id = 0u;
-                }
-            }
-            cx /= 56.0f; cy /= 56.0f; cz /= 56.0f;
-            float max_r2 = 0.01f;
-            for (uint32_t k = 0u; k < 56u; ++k) {
-                float dx = px_arr[k] - cx;
-                float dy = py_arr[k] - cy;
-                float dz = pz_arr[k] - cz;
-                float d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 > max_r2) max_r2 = d2;
-            }
-            BloomMeshletHeader32 h{};
-            h.vtx_offset = m * BLOOM_CLUSTER_VTX;
-            h.idx_offset = 0u;
-            h.vtx_cnt = 56u;
-            h.tri_cnt = 84u;
-            h.bsphere_f16[0] = bloom_f32_to_f16(cx);
-            h.bsphere_f16[1] = bloom_f32_to_f16(cy);
-            h.bsphere_f16[2] = bloom_f32_to_f16(cz);
-            h.bsphere_f16[3] = bloom_f32_to_f16(sqrtf(max_r2) + 0.08f);
-            h.cone_axis[2] = 127;
-            h.cone_cutoff = 127;
-            md.hdrs[m++] = h;
-        }
-    }
-    return bloom_scene_add_template(sc, name, (uint32_t)md.hdrs.size(), md.hdrs.data(),
-                                    md.verts.data(), md.lidx.data(), (uint32_t)md.lidx.size());
-}
 
 static void compute_grid_normals(uint32_t nu, uint32_t nv,
                                  const std::vector<float> &pos,
                                  const float scale[3],
-                                 bool closed_u, bool closed_v,
                                  std::vector<float> &out_nrm) {
     out_nrm.resize((size_t)nu * nv * 3u);
     for (uint32_t j = 0u; j < nv; ++j) {
-        uint32_t jm = (j > 0u) ? (j - 1u) : (closed_v ? (nv - 2u) : 0u);
-        uint32_t jp = (j + 1u < nv) ? (j + 1u) : (closed_v ? 1u : (nv - 1u));
+        uint32_t jm = (j > 0u) ? (j - 1u) : 0u;
+        uint32_t jp = (j + 1u < nv) ? (j + 1u) : (nv - 1u);
         for (uint32_t i = 0u; i < nu; ++i) {
-            uint32_t im = (i > 0u) ? (i - 1u) : (closed_u ? (nu - 2u) : 0u);
-            uint32_t ip = (i + 1u < nu) ? (i + 1u) : (closed_u ? 1u : (nu - 1u));
+            uint32_t im = (i > 0u) ? (i - 1u) : 0u;
+            uint32_t ip = (i + 1u < nu) ? (i + 1u) : (nu - 1u);
             size_t l = (size_t)j * nu + im;
             size_t r = (size_t)j * nu + ip;
             size_t d = (size_t)jm * nu + i;
@@ -473,49 +373,63 @@ static void compute_grid_normals(uint32_t nu, uint32_t nv,
             float dvy = (pos[u * 3u + 1u] - pos[d * 3u + 1u]) * scale[1];
             float dvz = (pos[u * 3u + 2u] - pos[d * 3u + 2u]) * scale[2];
 
-            if (closed_u && (i == 0u || i == nu - 1u)) dux += 3.0f * scale[0];
-            if (closed_v && (j == 0u || j == nv - 1u)) dvz += 3.0f * scale[2];
-
+            /* World-space normal (bloom_mb_commit_template_bounds handles scale compensation) */
             float wx = dvy * duz - dvz * duy;
             float wy = dvz * dux - dvx * duz;
             float wz = dvx * duy - dvy * dux;
-            float lx = wx * scale[0];
-            float ly = wy * scale[1];
-            float lz = wz * scale[2];
-            float len = sqrtf(lx * lx + ly * ly + lz * lz);
-            if (len < 1e-6f) { lx = 0.0f; ly = 1.0f; lz = 0.0f; len = 1.0f; }
+            float len = sqrtf(wx * wx + wy * wy + wz * wz);
+            if (len < 1e-6f) { wx = 0.0f; wy = 1.0f; wz = 0.0f; len = 1.0f; }
             size_t idx = (size_t)j * nu + i;
-            out_nrm[idx * 3u + 0u] = lx / len;
-            out_nrm[idx * 3u + 1u] = ly / len;
-            out_nrm[idx * 3u + 2u] = lz / len;
+            out_nrm[idx * 3u + 0u] = wx / len;
+            out_nrm[idx * 3u + 1u] = wy / len;
+            out_nrm[idx * 3u + 2u] = wz / len;
         }
     }
 }
 
-/* ============================================================================
- * Procedural Scene Geometry Templates
- * ============================================================================ */
+static void add_grid_to_builder(BloomMeshBuilder *mb, uint32_t nu, uint32_t nv,
+                                const std::vector<float> &pos,
+                                const std::vector<float> &nrm,
+                                const std::vector<float> &uv,
+                                const float scale[3], bool flip_normal, uint8_t mat_id) {
+    uint32_t base = mb->vtx_cnt;
+    for (uint32_t j = 0u; j < nv; ++j) {
+        for (uint32_t i = 0u; i < nu; ++i) {
+            size_t idx = (size_t)j * nu + i;
+            float wp[3] = {pos[idx * 3u + 0u] * scale[0],
+                           pos[idx * 3u + 1u] * scale[1],
+                           pos[idx * 3u + 2u] * scale[2]};
+            float wn[3] = {flip_normal ? -nrm[idx * 3u + 0u] : nrm[idx * 3u + 0u],
+                           flip_normal ? -nrm[idx * 3u + 1u] : nrm[idx * 3u + 1u],
+                           flip_normal ? -nrm[idx * 3u + 2u] : nrm[idx * 3u + 2u]};
+            bloom_mb_add_vertex(mb, wp, wn, &uv[idx * 2u], 0u, mat_id);
+        }
+    }
+    for (uint32_t j = 0u; j + 1u < nv; ++j) {
+        for (uint32_t i = 0u; i + 1u < nu; ++i) {
+            uint32_t i0 = base + j * nu + i;
+            uint32_t i1 = i0 + 1u;
+            uint32_t i2 = i0 + nu;
+            uint32_t i3 = i2 + 1u;
+            bloom_mb_add_quad(mb, i0, i2, i3, i1);
+        }
+    }
+}
 
 static uint16_t build_sky_template(BloomScene *sc) {
-    const uint32_t pu = 6u, pv = 4u;
-    const uint32_t nu = pu * 7u + 1u, nv = pv * 6u + 1u;
+    const uint32_t nu = 43u, nv = 25u;
     std::vector<float> pos((size_t)nu * nv * 3u);
     std::vector<float> nrm((size_t)nu * nv * 3u);
     std::vector<float> uv((size_t)nu * nv * 2u);
-    std::vector<uint8_t> jid((size_t)nu * nv, 0u);
-
     for (uint32_t j = 0u; j < nv; ++j) {
         float tv = (float)j / (float)(nv - 1u);
         for (uint32_t i = 0u; i < nu; ++i) {
             float tu = (float)i / (float)(nu - 1u);
             float az = (tu - 0.5f) * 2.55f;
-            float px = sinf(az) * 1.48f;
-            float pz = (1.0f - cosf(az)) * -1.15f + 0.95f;
-            float py = lerpf(-1.10f, 1.48f, tv);
             size_t idx = (size_t)j * nu + i;
-            pos[idx * 3u + 0u] = px;
-            pos[idx * 3u + 1u] = py;
-            pos[idx * 3u + 2u] = pz;
+            pos[idx * 3u + 0u] = sinf(az) * 1.48f;
+            pos[idx * 3u + 1u] = lerpf(-1.10f, 1.48f, tv);
+            pos[idx * 3u + 2u] = (1.0f - cosf(az)) * -1.15f + 0.95f;
             nrm[idx * 3u + 0u] = -sinf(az);
             nrm[idx * 3u + 1u] = 0.0f;
             nrm[idx * 3u + 2u] = -cosf(az);
@@ -523,69 +437,48 @@ static uint16_t build_sky_template(BloomScene *sc) {
             uv[idx * 2u + 1u] = tv;
         }
     }
-    return register_grid_template(sc, "sky_cyclorama", pu, pv, pos, nrm, uv, jid, false);
+    const float one[3] = {1.0f, 1.0f, 1.0f};
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    BloomMeshBuilder mb;
+    bloom_mb_init(&mb);
+    add_grid_to_builder(&mb, nu, nv, pos, nrm, uv, one, false, 0u);
+    uint16_t tid = bloom_mb_commit_template_bounds(&mb, sc, "sky_cyclorama", zero, one);
+    bloom_mb_free(&mb);
+    return tid;
 }
 
-static uint16_t build_ocean_template(BloomScene *sc, const char *name, uint32_t pu, uint32_t pv,
-                                     const float scale[3], bool per_patch_uv) {
-    const uint32_t nu = pu * 7u + 1u, nv = pv * 6u + 1u;
+static uint16_t build_ocean_template(BloomScene *sc, const char *name,
+                                     uint32_t segs, const float scale[3]) {
+    const float span = 3.0f * scale[0];
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    BloomMeshBuilder mb;
+    bloom_mb_init(&mb);
+    bloom_mb_add_plane_grid(&mb, span, span, segs, segs, 0u);
+    uint16_t tid = bloom_mb_commit_template_bounds(&mb, sc, name, zero, scale);
+    bloom_mb_free(&mb);
+    return tid;
+}
+
+static uint16_t build_cliff_template(BloomScene *sc, const char *name, bool is_left,
+                                     const float scale[3]) {
+    const uint32_t nu = 43u, nv = 25u;
     std::vector<float> pos((size_t)nu * nv * 3u);
     std::vector<float> nrm;
     std::vector<float> uv((size_t)nu * nv * 2u);
-    std::vector<uint8_t> jid((size_t)nu * nv, 0u);
 
     for (uint32_t j = 0u; j < nv; ++j) {
         float tv = (float)j / (float)(nv - 1u);
         for (uint32_t i = 0u; i < nu; ++i) {
             float tu = (float)i / (float)(nu - 1u);
             float lx = (tu - 0.5f) * 3.0f;
-            float lz = (tv - 0.5f) * 3.0f;
-            /* Periodic swell across [-1.5, +1.5] tile edges (exactly periodic at sx=kTwoPi) */
-            float wx = tu * kTwoPi * 3.0f;
-            float wz = tv * kTwoPi * 3.0f;
-            float h = 0.24f * sinf(wx * 1.0f + wz * 0.666667f)
-                    + 0.16f * cosf(wx * 2.0f - wz * 1.333333f + 0.7f)
-                    + 0.10f * sinf(wx * 3.0f + wz * 2.0f + 1.4f);
-            size_t idx = (size_t)j * nu + i;
-            pos[idx * 3u + 0u] = lx;
-            pos[idx * 3u + 1u] = h;
-            pos[idx * 3u + 2u] = lz;
-            uv[idx * 2u + 0u] = tu;
-            uv[idx * 2u + 1u] = tv;
-
-            bool is_edge = (i == 0u || i == nu - 1u || j == 0u || j == nv - 1u);
-            jid[idx] = is_edge ? 0u : (uint8_t)((i + j * 2u) % 3u);
-        }
-    }
-    compute_grid_normals(nu, nv, pos, scale, true, true, nrm);
-    return register_grid_template(sc, name, pu, pv, pos, nrm, uv, jid, per_patch_uv);
-}
-
-static uint16_t build_cliff_template(BloomScene *sc, const char *name, bool is_left, const float scale[3]) {
-    const uint32_t pu = 6u, pv = 4u;
-    const uint32_t nu = pu * 7u + 1u, nv = pv * 6u + 1u;
-    std::vector<float> pos((size_t)nu * nv * 3u);
-    std::vector<float> nrm;
-    std::vector<float> uv((size_t)nu * nv * 2u);
-    std::vector<uint8_t> jid((size_t)nu * nv, 0u);
-
-    for (uint32_t j = 0u; j < nv; ++j) {
-        float tv = (float)j / (float)(nv - 1u);
-        for (uint32_t i = 0u; i < nu; ++i) {
-            float tu = (float)i / (float)(nu - 1u);
-            float lx = (tu - 0.5f) * 3.0f;
-
-            /* s=0 outer sea flank, s=1 sheer cleft gate edge */
             float s = is_left ? tu : (1.0f - tu);
             float ridge_h = 0.0f;
             if (is_left) {
-                /* Sweeping dark headland rising smoothly toward tall peak near the cleft */
                 float sweep = powf(smoothstepf(0.03f, 0.90f, s), 1.45f);
                 float crags = (fbm_open(tu * 8.5f + 2.1f, tv * 3.0f, 4, 401u) - 0.5f) * 0.22f;
                 float gate_drop = 1.0f - smoothstepf(0.91f, 0.99f, s);
                 ridge_h = (0.03f + 1.18f * sweep + crags * (0.25f + 0.75f * sweep)) * gate_drop;
             } else {
-                /* Craggy stepped basalt towers on right side of sea gate (s=1 at cleft, s=0 outer) */
                 float gate_drop = 1.0f - smoothstepf(0.90f, 0.99f, s);
                 float outer_taper = smoothstepf(0.0f, 0.14f, s);
                 float tiers = 0.78f + 0.20f * sinf(s * 7.8f + 0.4f) + 0.16f * cosf(s * 15.0f);
@@ -593,14 +486,11 @@ static uint16_t build_cliff_template(BloomScene *sc, const char *name, bool is_l
                 ridge_h = gate_drop * (0.28f + 0.72f * outer_taper) * clampf(tiers + crags, 0.35f, 1.24f);
             }
 
-            /* Vertical profile: submerged toe (-1.45), steep face, craggy crest, tapering back */
             float front_profile = smoothstepf(0.04f, 0.32f, tv);
             float back_drop = 1.0f - smoothstepf(0.84f, 1.0f, tv) * 0.65f;
             float col_flute = (fbm_open(tu * 30.0f, tv * 3.2f, 3, is_left ? 433u : 449u) - 0.5f) * 0.28f;
             float ly = lerpf(-1.45f, -1.45f + ridge_h * 2.02f, front_profile * back_drop)
                      + col_flute * smoothstepf(0.14f, 0.78f, tv) * 0.16f;
-
-            /* Smooth inner cleft wall depth recess applied uniformly across tv so waterline never notches */
             float gate_depth = smoothstepf(0.84f, 0.99f, s) * 0.85f;
             float lz = lerpf(-1.30f, 0.48f, tv) + col_flute * 0.36f + gate_depth;
 
@@ -612,17 +502,42 @@ static uint16_t build_cliff_template(BloomScene *sc, const char *name, bool is_l
             uv[idx * 2u + 1u] = tv;
         }
     }
-    compute_grid_normals(nu, nv, pos, scale, false, false, nrm);
-    return register_grid_template(sc, name, pu, pv, pos, nrm, uv, jid, true);
+    compute_grid_normals(nu, nv, pos, scale, nrm);
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    BloomMeshBuilder mb;
+    bloom_mb_init(&mb);
+    add_grid_to_builder(&mb, nu, nv, pos, nrm, uv, scale, false, 0u);
+    uint16_t tid = bloom_mb_commit_template_bounds(&mb, sc, name, zero, scale);
+    bloom_mb_free(&mb);
+    return tid;
 }
 
-static uint16_t build_boat_hull_template(BloomScene *sc, const float scale[3]) {
-    const uint32_t pu = 4u, pv = 2u;
-    const uint32_t nu = pu * 7u + 1u, nv = pv * 6u + 1u;
+static void add_transformed_box(BloomMeshBuilder *mb, float sx, float sy, float sz,
+                                const float offset[3], float yaw, uint8_t mat_id) {
+    uint32_t v0 = mb->vtx_cnt;
+    bloom_mb_add_box(mb, sx, sy, sz, mat_id);
+    float cy = cosf(yaw), sy_a = sinf(yaw);
+    for (uint32_t i = v0; i < mb->vtx_cnt; ++i) {
+        float px = mb->verts[i].pos[0];
+        float py = mb->verts[i].pos[1];
+        float pz = mb->verts[i].pos[2];
+        mb->verts[i].pos[0] = px * cy + pz * sy_a + offset[0];
+        mb->verts[i].pos[1] = py + offset[1];
+        mb->verts[i].pos[2] = -px * sy_a + pz * cy + offset[2];
+        float nx = mb->verts[i].norm[0];
+        float nz = mb->verts[i].norm[2];
+        mb->verts[i].norm[0] = nx * cy + nz * sy_a;
+        mb->verts[i].norm[2] = -nx * sy_a + nz * cy;
+    }
+}
+
+static uint16_t build_unified_boat_template(BloomScene *sc, uint8_t mat_hull,
+                                            uint8_t mat_trim, uint8_t mat_lantern) {
+    const uint32_t nu = 29u, nv = 13u;
+    const float one[3] = {1.0f, 1.0f, 1.0f};
     std::vector<float> pos((size_t)nu * nv * 3u);
     std::vector<float> nrm;
     std::vector<float> uv((size_t)nu * nv * 2u);
-    std::vector<uint8_t> jid((size_t)nu * nv, 0u);
 
     for (uint32_t j = 0u; j < nv; ++j) {
         float tv = (float)j / (float)(nv - 1u);
@@ -638,14 +553,12 @@ static uint16_t build_boat_hull_template(BloomScene *sc, const float scale[3]) {
             float lx = 0.0f, ly = 0.0f;
             if (tu <= 0.5f) {
                 float s = (tu * 2.0f - 0.5f) * 2.0f;
-                float u_abs = fabsf(s);
                 lx = s * (0.64f * beam);
-                ly = lerpf(keel_y, gunwale_y, powf(u_abs, 1.55f));
+                ly = lerpf(keel_y, gunwale_y, powf(fabsf(s), 1.55f));
             } else {
                 float s = (1.5f - tu * 2.0f) * 2.0f;
-                float u_abs = fabsf(s);
                 lx = s * (0.56f * beam);
-                ly = lerpf(keel_y + 0.05f, gunwale_y - 0.015f, powf(u_abs, 1.55f));
+                ly = lerpf(keel_y + 0.05f, gunwale_y - 0.015f, powf(fabsf(s), 1.55f));
             }
             size_t idx = (size_t)j * nu + i;
             pos[idx * 3u + 0u] = clampf(lx, -1.48f, 1.48f);
@@ -655,74 +568,36 @@ static uint16_t build_boat_hull_template(BloomScene *sc, const float scale[3]) {
             uv[idx * 2u + 1u] = (tu <= 0.5f) ? (tu * 2.0f) : ((1.0f - tu) * 2.0f);
         }
     }
-    compute_grid_normals(nu, nv, pos, scale, true, false, nrm);
-    for (float &v : nrm) v = -v;
-    return register_grid_template(sc, "boat_hull", pu, pv, pos, nrm, uv, jid, true);
-}
+    compute_grid_normals(nu, nv, pos, one, nrm);
 
-static uint16_t build_box_template(BloomScene *sc, const char *name, const float scale[3]) {
-    const uint32_t pu = 1u, pv = 1u;
-    const uint32_t nu = 8u, nv = 7u;
-    std::vector<float> pos((size_t)nu * nv * 3u);
-    std::vector<float> nrm;
-    std::vector<float> uv((size_t)nu * nv * 2u);
-    std::vector<uint8_t> jid((size_t)nu * nv, 0u);
+    BloomMeshBuilder mb;
+    bloom_mb_init(&mb);
+    /* Single unified multi-material boat: hull + 3 thwarts + oar + bracket + glowing lantern */
+    add_grid_to_builder(&mb, nu, nv, pos, nrm, uv, one, true, mat_hull);
 
-    for (uint32_t j = 0u; j < nv; ++j) {
-        float tv = (float)j / (float)(nv - 1u);
-        float lz = (tv - 0.5f) * 2.4f;
-        float cap = (j == 0u || j == nv - 1u) ? 0.15f : 1.0f;
-        for (uint32_t i = 0u; i < nu; ++i) {
-            float tu = (float)i / (float)(nu - 1u);
-            float th = tu * kTwoPi;
-            float cx = cosf(th), sy = sinf(th);
-            float sx = (cx >= 0.0f ? 1.0f : -1.0f) * powf(fabsf(cx), 0.45f) * 1.15f * cap;
-            float yy = (sy >= 0.0f ? 1.0f : -1.0f) * powf(fabsf(sy), 0.45f) * 1.15f * cap;
-            size_t idx = (size_t)j * nu + i;
-            pos[idx * 3u + 0u] = sx;
-            pos[idx * 3u + 1u] = yy;
-            pos[idx * 3u + 2u] = lz;
-            uv[idx * 2u + 0u] = tu;
-            uv[idx * 2u + 1u] = tv;
-        }
+    const float thw_z[3] = {-0.75f, 0.05f, 0.72f};
+    const float thw_w[3] = {0.62f, 0.78f, 0.52f};
+    for (int i = 0; i < 3; ++i) {
+        float tp[3] = {0.0f, 0.03f, thw_z[i]};
+        add_transformed_box(&mb, thw_w[i], 0.045f, 0.17f, tp, 0.0f, mat_trim);
     }
-    compute_grid_normals(nu, nv, pos, scale, true, false, nrm);
-    for (float &v : nrm) v = -v;
-    return register_grid_template(sc, name, pu, pv, pos, nrm, uv, jid, true);
-}
+    float oar_p[3] = {0.18f, 0.14f, -0.08f};
+    add_transformed_box(&mb, 0.05f, 0.04f, 1.95f, oar_p, 0.28f, mat_trim);
+    float post_p[3] = {0.22f, 0.20f, 0.58f};
+    add_transformed_box(&mb, 0.035f, 0.20f, 0.035f, post_p, 0.0f, mat_trim);
 
-static uint16_t build_sphere_template(BloomScene *sc, const char *name, const float scale[3]) {
-    const uint32_t pu = 1u, pv = 1u;
-    const uint32_t nu = 8u, nv = 7u;
-    std::vector<float> pos((size_t)nu * nv * 3u);
-    std::vector<float> nrm((size_t)nu * nv * 3u);
-    std::vector<float> uv((size_t)nu * nv * 2u);
-    std::vector<uint8_t> jid((size_t)nu * nv, 0u);
-
-    for (uint32_t j = 0u; j < nv; ++j) {
-        float tv = (float)j / (float)(nv - 1u);
-        float phi = (tv - 0.5f) * kPi;
-        for (uint32_t i = 0u; i < nu; ++i) {
-            float tu = (float)i / (float)(nu - 1u);
-            float th = tu * kTwoPi;
-            float nx = cosf(phi) * cosf(th);
-            float ny = sinf(phi);
-            float nz = cosf(phi) * sinf(th);
-            size_t idx = (size_t)j * nu + i;
-            pos[idx * 3u + 0u] = nx * 1.25f;
-            pos[idx * 3u + 1u] = ny * 1.25f;
-            pos[idx * 3u + 2u] = nz * 1.25f;
-            float lx = nx * scale[0], ly = ny * scale[1], lz = nz * scale[2];
-            float l = sqrtf(lx * lx + ly * ly + lz * lz);
-            if (l < 1e-6f) l = 1.0f;
-            nrm[idx * 3u + 0u] = lx / l;
-            nrm[idx * 3u + 1u] = ly / l;
-            nrm[idx * 3u + 2u] = lz / l;
-            uv[idx * 2u + 0u] = tu;
-            uv[idx * 2u + 1u] = tv;
-        }
+    uint32_t lv0 = mb.vtx_cnt;
+    bloom_mb_add_sphere(&mb, 0.042f, 10u, 6u, false, mat_lantern);
+    for (uint32_t i = lv0; i < mb.vtx_cnt; ++i) {
+        mb.verts[i].pos[0] += 0.22f;
+        mb.verts[i].pos[1] += 0.33f;
+        mb.verts[i].pos[2] += 0.58f;
     }
-    return register_grid_template(sc, name, pu, pv, pos, nrm, uv, jid, false);
+
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    uint16_t tid = bloom_mb_commit_template_bounds(&mb, sc, "boat_unified", zero, one);
+    bloom_mb_free(&mb);
+    return tid;
 }
 
 /* ============================================================================
@@ -735,6 +610,7 @@ struct DeepSeaApp {
 
     std::vector<BloomHandle> ocean_tiles;
     BloomHandle boat_root = BLOOM_HANDLE_NULL;
+    uint32_t lantern_light_idx = UINT32_MAX;
 
     BloomHandle hud_panel = BLOOM_HANDLE_NULL;
     BloomHandle hud_stats = BLOOM_HANDLE_NULL;
@@ -799,7 +675,7 @@ static void build_hud(DeepSeaApp *app) {
     panel.flex_dir = BLOOM_FLEX_COL;
     panel.x = 24.0f;
     panel.y = 24.0f;
-    panel.w = 500.0f;
+    panel.w = 530.0f;
     panel.h = 104.0f;
     panel.pad = 12.0f;
     panel.gap = 6.0f;
@@ -809,7 +685,7 @@ static void build_hud(DeepSeaApp *app) {
     panel.border_px = 1.0f;
     panel.shadow_blur_px = 14.0f;
     panel.shadow_rgba8 = BLOOM_RGBA(0x00, 0x00, 0x00, 0xA0);
-    panel.label = "DEEP-SEA CROSSING  //  BLOOM Metal 3";
+    panel.label = "DEEP-SEA CROSSING  //  BLOOM vNext + HDR PostFX";
     app->hud_panel = bloom_scene_add_ui(app->scene, &panel);
 
     BloomUiNodeDesc stats{};
@@ -835,20 +711,30 @@ static void build_hud(DeepSeaApp *app) {
     bloom_scene_add_ui(app->scene, &hint);
 }
 
-static void update_lights(DeepSeaApp *app, float lx, float ly, float lz) {
+static BloomLight32 make_lantern_light(float lx, float ly, float lz) {
+    BloomLight32 lantern{};
+    lantern.pos_or_dir[0] = lx;
+    lantern.pos_or_dir[1] = ly;
+    lantern.pos_or_dir[2] = lz;
+    lantern.range = 5.5f;
+    lantern.rgba8_color = BLOOM_RGBA(0xFF, 0x96, 0x3C, 0xFF);
+    lantern.intensity = 2.2f;
+    lantern.kind = BLOOM_LIGHT_POINT;
+    return lantern;
+}
+
+static void setup_lights(DeepSeaApp *app, float lx, float ly, float lz) {
     bloom_scene_clear_lights(app->scene);
 
-    /* 1. Intense warm-ivory cleft light break driving GGX ocean shimmer path + cliff rims */
     BloomLight32 sun{};
     sun.pos_or_dir[0] = -0.105f;
     sun.pos_or_dir[1] = -0.145f;
     sun.pos_or_dir[2] = -0.984f;
     sun.rgba8_color = BLOOM_RGBA(0xFF, 0xF1, 0xD6, 0xFF);
-    sun.intensity = 11.5f;
+    sun.intensity = 12.5f;
     sun.kind = BLOOM_LIGHT_DIR;
     bloom_scene_add_light(app->scene, &sun);
 
-    /* 2. Upper cloud-break oblique rim light catching cliff crests and foreground wave faces */
     BloomLight32 sky_fill{};
     sky_fill.pos_or_dir[0] = -0.16f;
     sky_fill.pos_or_dir[1] = -0.52f;
@@ -858,7 +744,6 @@ static void update_lights(DeepSeaApp *app, float lx, float ly, float lz) {
     sky_fill.kind = BLOOM_LIGHT_DIR;
     bloom_scene_add_light(app->scene, &sky_fill);
 
-    /* 3. Subtle cool-charcoal front sky bounce revealing faint basalt relief on cliff slopes */
     BloomLight32 front_bounce{};
     front_bounce.pos_or_dir[0] = 0.25f;
     front_bounce.pos_or_dir[1] = -0.65f;
@@ -868,7 +753,6 @@ static void update_lights(DeepSeaApp *app, float lx, float ly, float lz) {
     front_bounce.kind = BLOOM_LIGHT_DIR;
     bloom_scene_add_light(app->scene, &front_bounce);
 
-    /* 4. Inner sea-gate point glow illuminating cleft walls & inner channel */
     BloomLight32 gate{};
     gate.pos_or_dir[0] = 10.5f;
     gate.pos_or_dir[1] = 8.0f;
@@ -879,16 +763,8 @@ static void update_lights(DeepSeaApp *app, float lx, float ly, float lz) {
     gate.kind = BLOOM_LIGHT_POINT;
     bloom_scene_add_light(app->scene, &gate);
 
-    /* 5. Intimate dim warm amber boat lantern catching gunwale rim & dark water beside hull */
-    BloomLight32 lantern{};
-    lantern.pos_or_dir[0] = lx;
-    lantern.pos_or_dir[1] = ly;
-    lantern.pos_or_dir[2] = lz;
-    lantern.range = 5.5f;
-    lantern.rgba8_color = BLOOM_RGBA(0xFF, 0x96, 0x3C, 0xFF);
-    lantern.intensity = 1.9f;
-    lantern.kind = BLOOM_LIGHT_POINT;
-    bloom_scene_add_light(app->scene, &lantern);
+    BloomLight32 lnt = make_lantern_light(lx, ly, lz);
+    app->lantern_light_idx = bloom_scene_add_light(app->scene, &lnt);
 }
 
 static void populate_scene(DeepSeaApp *app) {
@@ -896,6 +772,25 @@ static void populate_scene(DeepSeaApp *app) {
     BloomGpu *gpu = app->gpu;
 
     bloom_scene_set_text_measurer(sc, atlas_measure_cb, bloom_gpu_get_atlas(gpu));
+
+    /* Native BloomEnvironment: pitch-black clearColor, dark storm IBL, subtle sea-gate FogExp2 */
+    BloomEnvironment env = bloom_environment_default();
+    env.clear_rgba[0] = 0.008f; env.clear_rgba[1] = 0.009f; env.clear_rgba[2] = 0.011f;
+    env.sky_zenith[0] = 0.055f; env.sky_zenith[1] = 0.056f; env.sky_zenith[2] = 0.062f;
+    env.sky_ground[0] = 0.006f; env.sky_ground[1] = 0.006f; env.sky_ground[2] = 0.008f;
+    env.fog_color[0]  = 0.032f; env.fog_color[1]  = 0.031f; env.fog_color[2]  = 0.030f;
+    env.fog_density   = 0.0038f;
+    env.env_intensity = 0.25f;
+    env.exposure      = 1.05f;
+    bloom_scene_set_environment(sc, &env);
+
+    /* Opt-in RGBA16Float HDR Bloom + Vignette Post-Processing */
+    BloomPostFxConfig pf = bloom_postfx_default_config();
+    pf.enabled         = true;
+    pf.bloom_threshold = 0.72f;
+    pf.bloom_intensity = 0.42f;
+    pf.vignette        = 0.28f;
+    bloom_gpu_set_postfx(gpu, &pf);
 
     std::vector<uint8_t> sky_px = gen_sky_emissive_tex();
     uint16_t s_sky = bloom_gpu_upload_texture_rgba8(gpu, sky_px.data(), kTexDim, kTexDim, true);
@@ -919,23 +814,23 @@ static void populate_scene(DeepSeaApp *app) {
     BloomMaterial32 m_sky{};
     m_sky.base_rgba8 = BLOOM_RGBA(0, 0, 0, 255);
     m_sky.emissive_rgba8 = BLOOM_RGBA(255, 255, 255, 255);
-    m_sky.metallic_f16 = bloom_f32_to_f16(0.0f);
-    m_sky.roughness_f16 = bloom_f32_to_f16(1.0f);
     m_sky.ao_f16 = bloom_f32_to_f16(0.0f);
-    m_sky.normal_scale_f16 = bloom_f32_to_f16(1.0f);
     m_sky.emissive_tex = s_sky;
-    m_sky.flags = BLOOM_MAT_FLAG_PBR | BLOOM_MAT_FLAG_DOUBLE_SIDED;
+    m_sky.flags = BLOOM_MAT_FLAG_PBR | BLOOM_MAT_FLAG_DOUBLE_SIDED |
+                  BLOOM_MAT_FLAG_UNLIT | BLOOM_MAT_FLAG_NO_FOG;
     uint16_t mat_sky = bloom_scene_add_material(sc, &m_sky);
 
     BloomMaterial32 m_cliff{};
     m_cliff.base_rgba8 = BLOOM_RGBA(210, 200, 185, 255);
     m_cliff.metallic_f16 = bloom_f32_to_f16(0.05f);
     m_cliff.roughness_f16 = bloom_f32_to_f16(0.68f);
-    m_cliff.ao_f16 = bloom_f32_to_f16(0.015f);
+    m_cliff.ao_f16 = bloom_f32_to_f16(0.025f);
     m_cliff.normal_scale_f16 = bloom_f32_to_f16(1.65f);
     m_cliff.albedo_tex = s_bas_alb;
     m_cliff.normal_tex = s_bas_nrm;
     m_cliff.mr_tex = s_bas_mr;
+    m_cliff.uv_tile_q8[0] = bloom_uv_tile_q8(4.0f);
+    m_cliff.uv_tile_q8[1] = bloom_uv_tile_q8(3.0f);
     m_cliff.flags = BLOOM_MAT_FLAG_PBR;
     uint16_t mat_cliff = bloom_scene_add_material(sc, &m_cliff);
 
@@ -943,10 +838,12 @@ static void populate_scene(DeepSeaApp *app) {
     m_ocean.base_rgba8 = BLOOM_RGBA(4, 5, 7, 255);
     m_ocean.metallic_f16 = bloom_f32_to_f16(0.04f);
     m_ocean.roughness_f16 = bloom_f32_to_f16(0.18f);
-    m_ocean.ao_f16 = bloom_f32_to_f16(0.005f);
-    m_ocean.normal_scale_f16 = bloom_f32_to_f16(1.95f);
+    m_ocean.ao_f16 = bloom_f32_to_f16(0.012f);
+    m_ocean.normal_scale_f16 = bloom_f32_to_f16(1.90f);
     m_ocean.normal_tex = s_ocn_nrm;
     m_ocean.mr_tex = s_ocn_mr;
+    m_ocean.uv_tile_q8[0] = bloom_uv_tile_q8(2.0f);
+    m_ocean.uv_tile_q8[1] = bloom_uv_tile_q8(2.0f);
     m_ocean.flags = BLOOM_MAT_FLAG_PBR;
     uint16_t mat_ocean = bloom_scene_add_material(sc, &m_ocean);
 
@@ -954,7 +851,7 @@ static void populate_scene(DeepSeaApp *app) {
     m_hull.base_rgba8 = BLOOM_RGBA(80, 70, 60, 255);
     m_hull.metallic_f16 = bloom_f32_to_f16(0.03f);
     m_hull.roughness_f16 = bloom_f32_to_f16(0.46f);
-    m_hull.ao_f16 = bloom_f32_to_f16(0.015f);
+    m_hull.ao_f16 = bloom_f32_to_f16(0.03f);
     m_hull.normal_scale_f16 = bloom_f32_to_f16(1.3f);
     m_hull.albedo_tex = s_wd_alb;
     m_hull.normal_tex = s_wd_nrm;
@@ -965,7 +862,7 @@ static void populate_scene(DeepSeaApp *app) {
     m_trim.base_rgba8 = BLOOM_RGBA(105, 90, 76, 255);
     m_trim.metallic_f16 = bloom_f32_to_f16(0.03f);
     m_trim.roughness_f16 = bloom_f32_to_f16(0.52f);
-    m_trim.ao_f16 = bloom_f32_to_f16(0.018f);
+    m_trim.ao_f16 = bloom_f32_to_f16(0.04f);
     m_trim.normal_scale_f16 = bloom_f32_to_f16(1.1f);
     m_trim.albedo_tex = s_wd_alb;
     m_trim.normal_tex = s_wd_nrm;
@@ -973,23 +870,20 @@ static void populate_scene(DeepSeaApp *app) {
     uint16_t mat_trim = bloom_scene_add_material(sc, &m_trim);
 
     BloomMaterial32 m_lantern{};
-    m_lantern.base_rgba8 = BLOOM_RGBA(255, 185, 90, 255);
-    m_lantern.emissive_rgba8 = BLOOM_RGBA(255, 150, 55, 255);
-    m_lantern.metallic_f16 = bloom_f32_to_f16(0.0f);
-    m_lantern.roughness_f16 = bloom_f32_to_f16(0.3f);
-    m_lantern.ao_f16 = bloom_f32_to_f16(0.0f);
-    m_lantern.normal_scale_f16 = bloom_f32_to_f16(1.0f);
-    m_lantern.flags = BLOOM_MAT_FLAG_PBR;
+    m_lantern.base_rgba8 = BLOOM_RGBA(255, 200, 120, 255);
+    m_lantern.emissive_rgba8 = BLOOM_RGBA(255, 168, 72, 255);
+    m_lantern.ao_f16 = bloom_f32_to_f16(1.0f);
+    m_lantern.flags = BLOOM_MAT_FLAG_PBR | BLOOM_MAT_FLAG_UNLIT;
     uint16_t mat_lantern = bloom_scene_add_material(sc, &m_lantern);
 
-    /* 1. Oversized Sky Cyclorama Backdrop */
+    /* 1. Oversized Sky Cyclorama */
     uint16_t tpl_sky = build_sky_template(sc);
     float sky_pos[3] = {4.0f, 36.0f, 118.0f};
     float sky_sc[3] = {155.0f, 82.0f, 46.0f};
     BloomHandle h_sky = bloom_scene_spawn_object(sc, "sky_backdrop", tpl_sky, sky_pos, nullptr, sky_sc, 0xFFFFFFFFu, nullptr);
     bloom_scene_set_object_material(sc, h_sky, mat_sky);
 
-    /* 2. Towering Basalt Cliffs forming the Sea Gate / Cleft (aligned with sky light break) */
+    /* 2. Basalt Cliffs flanking the Sea Gate */
     float lc_sc[3] = {44.0f, 11.5f, 14.0f};
     uint16_t tpl_lc = build_cliff_template(sc, "cliff_left_tpl", true, lc_sc);
     float lc_pos[3] = {-58.0f, 12.0f, 102.0f};
@@ -1002,13 +896,12 @@ static void populate_scene(DeepSeaApp *app) {
     BloomHandle h_rc = bloom_scene_spawn_object(sc, "cliff_right", tpl_rc, rc_pos, nullptr, rc_sc, 0xFFFFFFFFu, nullptr);
     bloom_scene_set_object_material(sc, h_rc, mat_cliff);
 
-    /* 3. Multi-Tile Choppy Pitch-Black Ocean:
-          4.1875 = 67/16 is exact in IEEE binary16 AND 3 * 4.1875 = 12.5625 ~= 4*pi (periodic dof!) */
-    float ocn_sc[3] = {4.1875f, 0.22f, 4.1875f};
-    float true_sx = bloom_f16_to_f32(bloom_f32_to_f16(ocn_sc[0]));
-    const float tile_span = 3.0f * true_sx; /* 12.562500m exact */
-    uint16_t tpl_ocn_near = build_ocean_template(sc, "ocean_near_tpl", 4u, 4u, ocn_sc, true);
-    uint16_t tpl_ocn_far  = build_ocean_template(sc, "ocean_far_tpl", 2u, 2u, ocn_sc, true);
+    /* 3. Continuous Gerstner Wave Ocean Grid (seamless across tiles in world space) */
+    float ocn_sc[3] = {4.1875f, 1.0f, 4.1875f};
+    float true_sx = bloom_quantize_scale_f16(ocn_sc[0]);
+    const float tile_span = 3.0f * true_sx;
+    uint16_t tpl_ocn_near = build_ocean_template(sc, "ocean_near_tpl", 26u, ocn_sc);
+    uint16_t tpl_ocn_far  = build_ocean_template(sc, "ocean_far_tpl", 14u, ocn_sc);
     app->ocean_tiles.clear();
     for (int rz = 0; rz < 11; ++rz) {
         float tz = 1.0f + ((float)rz + 0.5f) * tile_span;
@@ -1020,59 +913,22 @@ static void populate_scene(DeepSeaApp *app) {
             float p[3] = {tx, 0.0f, tz};
             BloomHandle ho = bloom_scene_spawn_object(sc, oid, tpl, p, nullptr, ocn_sc, 0xFFFFFFFFu, nullptr);
             bloom_scene_set_object_material(sc, ho, mat_ocean);
+            bloom_scene_set_object_wave(sc, ho, true, 0.24f, 0.52f);
             app->ocean_tiles.push_back(ho);
         }
     }
 
-    /* 4. Lone Foreground-Midground Wooden Boat */
+    /* 4. Single Unified Multi-Material Boat via BLOOM_OBJ_FLAG_VTX_MAT */
     float one_sc[3] = {1.0f, 1.0f, 1.0f};
-    uint16_t tpl_hull = build_boat_hull_template(sc, one_sc);
-    float box_sc_thwart[3] = {0.36f, 0.025f, 0.09f};
-    uint16_t tpl_thwart = build_box_template(sc, "boat_thwart_tpl", box_sc_thwart);
-    float box_sc_oar[3] = {0.024f, 0.020f, 1.08f};
-    uint16_t tpl_oar = build_box_template(sc, "boat_oar_tpl", box_sc_oar);
-    float post_sc[3] = {0.016f, 0.095f, 0.016f};
-    uint16_t tpl_post = build_box_template(sc, "boat_post_tpl", post_sc);
-    float lnt_sc[3] = {0.032f, 0.044f, 0.032f};
-    uint16_t tpl_lnt = build_sphere_template(sc, "boat_lantern_tpl", lnt_sc);
-
+    uint16_t tpl_boat = build_unified_boat_template(sc, (uint8_t)mat_hull, (uint8_t)mat_trim, (uint8_t)mat_lantern);
     float boat_pos[3] = {-0.95f, 0.14f, 7.6f};
     float boat_q[4];
     euler_yxz_to_quat(0.45f, 0.0f, 0.0f, boat_q);
-    app->boat_root = bloom_scene_spawn_object(sc, "boat_root", tpl_hull, boat_pos, boat_q, one_sc, 0xFFFFFFFFu, nullptr);
+    app->boat_root = bloom_scene_spawn_object(sc, "boat_root", tpl_boat, boat_pos, boat_q, one_sc, 0xFFFFFFFFu, nullptr);
     bloom_scene_set_object_material(sc, app->boat_root, mat_hull);
+    bloom_scene_set_object_vtx_mat(sc, app->boat_root, true);
 
-    const float thw_z[3] = {-0.75f, 0.05f, 0.72f};
-    const float thw_w[3] = {0.28f, 0.36f, 0.24f};
-    for (int i = 0; i < 3; ++i) {
-        char tid[24];
-        snprintf(tid, sizeof(tid), "boat_thwart_%d", i);
-        float tp[3] = {0.0f, 0.03f, thw_z[i]};
-        float ts[3] = {thw_w[i], 0.022f, 0.085f};
-        BloomHandle ht = bloom_scene_spawn_object(sc, tid, tpl_thwart, tp, nullptr, ts, 0xFFFFFFFFu, nullptr);
-        bloom_scene_set_object_material(sc, ht, mat_trim);
-        bloom_scene_set_parent(sc, ht, app->boat_root);
-    }
-
-    float oar_p[3] = {0.18f, 0.14f, -0.08f};
-    float oar_q[4];
-    euler_yxz_to_quat(0.28f, 0.08f, 0.0f, oar_q);
-    BloomHandle h_oar = bloom_scene_spawn_object(sc, "boat_oar", tpl_oar, oar_p, oar_q, box_sc_oar, 0xFFFFFFFFu, nullptr);
-    bloom_scene_set_object_material(sc, h_oar, mat_trim);
-    bloom_scene_set_parent(sc, h_oar, app->boat_root);
-
-    /* Low lantern bracket nestled near starboard bow-thwart */
-    float lp_pos[3] = {0.22f, 0.20f, 0.58f};
-    BloomHandle h_post = bloom_scene_spawn_object(sc, "boat_lantern_post", tpl_post, lp_pos, nullptr, post_sc, 0xFFFFFFFFu, nullptr);
-    bloom_scene_set_object_material(sc, h_post, mat_trim);
-    bloom_scene_set_parent(sc, h_post, app->boat_root);
-
-    float lg_pos[3] = {0.22f, 0.32f, 0.58f};
-    BloomHandle h_lnt = bloom_scene_spawn_object(sc, "boat_lantern_glow", tpl_lnt, lg_pos, nullptr, lnt_sc, 0xFFFFFFFFu, nullptr);
-    bloom_scene_set_object_material(sc, h_lnt, mat_lantern);
-    bloom_scene_set_parent(sc, h_lnt, app->boat_root);
-
-    update_lights(app, -0.95f + 0.22f, 0.46f, 7.6f + 0.58f);
+    setup_lights(app, -0.95f + 0.22f, 0.46f, 7.6f + 0.58f);
     apply_camera(app, 0.0);
     build_hud(app);
 }
@@ -1092,21 +948,17 @@ static void step_scene(DeepSeaApp *app, double dt) {
     }
 
     float t = (float)app->elapsed;
-    float d0 = t * 1.45f;
-    float d1 = t * 1.72f + 1.15f;
-    float d2 = t * 1.28f + 2.35f;
-
     for (BloomHandle h : app->ocean_tiles) {
-        bloom_scene_set_object_dof(app->scene, h, 0u, d0);
-        bloom_scene_set_object_dof(app->scene, h, 1u, d1);
-        bloom_scene_set_object_dof(app->scene, h, 2u, d2);
+        bloom_scene_set_object_dof(app->scene, h, 0u, t);
     }
 
-    float heave = 0.14f + sinf(t * 1.45f) * 0.075f + cosf(t * 2.05f) * 0.030f;
     float drift_x = -0.95f + sinf(t * 0.35f) * 0.12f;
     float drift_z = 7.6f + cosf(t * 0.28f) * 0.10f;
-    float b_pitch = sinf(t * 1.32f + 0.4f) * 0.055f;
-    float b_roll = cosf(t * 1.68f) * 0.068f;
+    float wnx = 0.0f, wny = 1.0f, wnz = 0.0f;
+    float wy = bloom_eval_gerstner_wave(drift_x, drift_z, t, 0.24f, 0.52f, &wnx, &wny, &wnz);
+    float heave = 0.06f + wy * 0.85f;
+    float b_pitch = -wnz * 0.65f + sinf(t * 1.1f) * 0.02f;
+    float b_roll = wnx * 0.72f + cosf(t * 1.4f) * 0.02f;
     float b_yaw = 0.45f + sinf(t * 0.45f) * 0.03f;
 
     float bpos[3] = {drift_x, heave, drift_z};
@@ -1117,7 +969,8 @@ static void step_scene(DeepSeaApp *app, double dt) {
     float cy = cosf(b_yaw), sy = sinf(b_yaw);
     float lx = drift_x + 0.22f * cy + 0.58f * sy;
     float lz = drift_z - 0.22f * sy + 0.58f * cy;
-    update_lights(app, lx, heave + 0.34f, lz);
+    BloomLight32 lnt = make_lantern_light(lx, heave + 0.34f, lz);
+    bloom_scene_update_light(app->scene, app->lantern_light_idx, &lnt);
 
     apply_camera(app, app->elapsed);
 }

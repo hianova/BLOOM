@@ -79,6 +79,7 @@ typedef struct {
 
 struct BloomScene {
     BloomCamera camera;
+    BloomEnvironment env;
 
     /* Asset templates */
     SceneTemplate *templates;
@@ -289,6 +290,7 @@ BloomScene *bloom_scene_create(void) {
     s->camera.focal = 1.8f;
     s->camera.near_z = 0.5f;
     s->camera.far_z = 80.0f;
+    s->env = bloom_environment_default();
     s->geom_dirty = true;
     s->state_dirty = true;
     s->ui_dirty = true;
@@ -552,9 +554,12 @@ bool bloom_scene_set_object_trs(BloomScene *s, BloomHandle h,
 bool bloom_scene_set_object_dof(BloomScene *s, BloomHandle h, uint8_t slot, float val) {
     ObjectSlot *o = get_obj_mut(s, h);
     if (!o || slot >= 3u) return false;
-    float dmin = bloom_f16_to_f32(o->cspec.dof_min_f16[slot]);
-    float dmax = bloom_f16_to_f32(o->cspec.dof_max_f16[slot]);
-    float cval = clamp_f32(val, dmin, dmax);
+    float cval = val;
+    if ((o->flags & BLOOM_OBJ_FLAG_WAVE_GERSTNER) == 0u || slot != 0u) {
+        float dmin = bloom_f16_to_f32(o->cspec.dof_min_f16[slot]);
+        float dmax = bloom_f16_to_f32(o->cspec.dof_max_f16[slot]);
+        cval = clamp_f32(val, dmin, dmax);
+    }
     if (fabsf(o->local_dof[slot] - cval) > 1e-6f) {
         o->local_dof[slot] = cval;
         StateEntry *se = state_store_get_or_create(s, o->key, NULL);
@@ -1912,12 +1917,48 @@ uint16_t bloom_scene_add_material(BloomScene *s, const BloomMaterial32 *mat) {
     return id;
 }
 
+bool bloom_scene_update_material(BloomScene *s, uint16_t mat_id, const BloomMaterial32 *mat) {
+    if (!s || !mat || mat_id >= s->mat_cnt) return false;
+    s->materials[mat_id] = *mat;
+    s->state_dirty = true;
+    return true;
+}
+
 bool bloom_scene_set_object_material(BloomScene *s, BloomHandle obj, uint16_t mat_id) {
     ObjectSlot *o = get_obj_mut(s, obj);
     if (!o || mat_id >= s->mat_cnt) return false;
     o->flags = (o->flags & 0xFFFFu) | ((uint32_t)mat_id << 16u);
     if (s->materials[mat_id].flags & BLOOM_MAT_FLAG_PBR) o->flags |= BLOOM_OBJ_FLAG_PBR;
     else o->flags &= ~BLOOM_OBJ_FLAG_PBR;
+    s->state_dirty = true;
+    return true;
+}
+
+bool bloom_scene_set_object_vtx_mat(BloomScene *s, BloomHandle obj, bool enabled) {
+    ObjectSlot *o = get_obj_mut(s, obj);
+    if (!o) return false;
+    if (enabled) o->flags |= (BLOOM_OBJ_FLAG_VTX_MAT | BLOOM_OBJ_FLAG_PBR);
+    else o->flags &= ~BLOOM_OBJ_FLAG_VTX_MAT;
+    s->state_dirty = true;
+    return true;
+}
+
+bool bloom_scene_set_object_wave(BloomScene *s, BloomHandle obj, bool enabled, float amp, float freq) {
+    ObjectSlot *o = get_obj_mut(s, obj);
+    if (!o) return false;
+    if (enabled) {
+        o->flags |= BLOOM_OBJ_FLAG_WAVE_GERSTNER;
+        o->local_dof[1] = amp;
+        o->local_dof[2] = freq > 0.01f ? freq : 0.01f;
+        o->cspec.dof_min_f16[0] = bloom_f32_to_f16(-60000.0f);
+        o->cspec.dof_max_f16[0] = bloom_f32_to_f16(60000.0f);
+        o->cspec.dof_min_f16[1] = bloom_f32_to_f16(0.0f);
+        o->cspec.dof_max_f16[1] = bloom_f32_to_f16(32.0f);
+        o->cspec.dof_min_f16[2] = bloom_f32_to_f16(0.01f);
+        o->cspec.dof_max_f16[2] = bloom_f32_to_f16(32.0f);
+    } else {
+        o->flags &= ~BLOOM_OBJ_FLAG_WAVE_GERSTNER;
+    }
     s->state_dirty = true;
     return true;
 }
@@ -1931,6 +1972,13 @@ uint32_t bloom_scene_add_light(BloomScene *s, const BloomLight32 *light) {
     s->lights[idx] = *light;
     s->state_dirty = true;
     return idx;
+}
+
+bool bloom_scene_update_light(BloomScene *s, uint32_t light_idx, const BloomLight32 *light) {
+    if (!s || !light || light_idx >= s->light_cnt) return false;
+    s->lights[light_idx] = *light;
+    s->state_dirty = true;
+    return true;
 }
 
 void bloom_scene_clear_lights(BloomScene *s) {
@@ -1953,13 +2001,24 @@ uint32_t bloom_scene_get_lights(const BloomScene *s, const BloomLight32 **out_pt
 
 bool bloom_scene_has_pbr_objects(const BloomScene *s) {
     if (!s) return false;
+    const uint32_t mask = BLOOM_OBJ_FLAG_PBR | BLOOM_OBJ_FLAG_VTX_MAT;
     for (uint32_t i = 0u; i < s->gpu_state_cnt; ++i) {
-        if ((s->gpu_states[i].flags & BLOOM_OBJ_FLAG_PBR) != 0u) return true;
+        if ((s->gpu_states[i].flags & mask) != 0u) return true;
     }
     for (uint32_t i = 1u; i < s->obj_cap; ++i) {
-        if (s->objs[i].alive && ((s->objs[i].flags & BLOOM_OBJ_FLAG_PBR) != 0u)) return true;
+        if (s->objs[i].alive && ((s->objs[i].flags & mask) != 0u)) return true;
     }
     return false;
+}
+
+void bloom_scene_set_environment(BloomScene *s, const BloomEnvironment *env) {
+    if (!s || !env) return;
+    s->env = *env;
+    s->state_dirty = true;
+}
+
+BloomEnvironment bloom_scene_get_environment(const BloomScene *s) {
+    return s ? s->env : bloom_environment_default();
 }
 
 /* ============================================================================

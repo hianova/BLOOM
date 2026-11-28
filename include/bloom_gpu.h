@@ -34,7 +34,27 @@ typedef struct {
     uint32_t vrs_phys_w;
     uint32_t vrs_phys_h;
     float    vrs_pixel_ratio;
+    bool     postfx_active;
 } BloomGpuStats;
+
+/**
+ * Opt-in HDR + Separable Bloom + Vignette Post-Processing Configuration.
+ * Default disabled (zero extra passes); when enabled, renders 3D into RGBA16Float,
+ * extracts bright highlights to half-res, applies 9-tap separable Gaussian blur,
+ * composites ACES tone-mapped SDR + sharp CoreText HUD directly to the target.
+ */
+typedef struct {
+    bool  enabled;
+    float bloom_threshold;
+    float bloom_intensity;
+    float vignette;
+    float exposure_override;
+} BloomPostFxConfig;
+
+static inline BloomPostFxConfig bloom_postfx_default_config(void) {
+    BloomPostFxConfig cfg = {false, 0.85f, 0.45f, 0.25f, 0.0f};
+    return cfg;
+}
 
 /**
  * Opt-in Foveated Variable Rate Shading (MTLRasterizationRateMap) configuration.
@@ -66,9 +86,13 @@ void bloom_gpu_destroy(BloomGpu *gpu);
 /** Access CoreText + RGBA8 Sprite Atlas owned by the GPU backend. */
 BloomAtlas *bloom_gpu_get_atlas(BloomGpu *gpu);
 
-/** Upload RGBA8 texture into Private+Opt 2D texture array (returns 1-based slice ID 1..32, 0 on error). */
+/** Upload RGBA8 texture into Private+Opt 2D texture array (returns 1-based slice ID 1..64, 0 on error). */
 uint16_t bloom_gpu_upload_texture_rgba8(BloomGpu *gpu, const uint8_t *rgba8,
                                         uint32_t w, uint32_t h, bool generate_mips);
+
+/** Update an existing 1-based PBR texture array slice in-place without consuming another slice. */
+bool bloom_gpu_update_texture_rgba8(BloomGpu *gpu, uint16_t tex_id, const uint8_t *rgba8,
+                                    uint32_t w, uint32_t h, bool generate_mips);
 
 /** Decode uncompressed KTX2 R8G8B8A8 payload and upload into Private+Opt texture array. */
 uint16_t bloom_gpu_upload_ktx2(BloomGpu *gpu, const uint8_t *ktx2_bytes, size_t len);
@@ -115,6 +139,12 @@ void bloom_gpu_set_vrs_gaze(BloomGpu *gpu, float gaze_x, float gaze_y);
 
 /** Retrieve current Foveated VRS configuration. */
 BloomVrsConfig bloom_gpu_get_vrs(const BloomGpu *gpu);
+
+/** Configure opt-in HDR Bloom + Vignette Post-Processing pass. */
+void bloom_gpu_set_postfx(BloomGpu *gpu, const BloomPostFxConfig *cfg);
+
+/** Retrieve current Post-Processing configuration. */
+BloomPostFxConfig bloom_gpu_get_postfx(const BloomGpu *gpu);
 
 #ifdef __cplusplus
 }
