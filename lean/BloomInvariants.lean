@@ -26,6 +26,8 @@ def ANALYTIC32_BYTES : Nat := 32
 def HUD_BIN28_BYTES : Nat := 28
 def BOBJ_HEADER_BYTES : Nat := 24
 def BLMW_HEADER_BYTES : Nat := 8
+def ENV64_BYTES : Nat := 64
+def POSTFX_PARAMS_BYTES : Nat := 32
 
 def HANDLE_IDX_MOD : Nat := 1048576
 def HANDLE_GEN_MOD : Nat := 4096
@@ -355,6 +357,29 @@ theorem slot_epoch_aba_non_aliasing (idx g0 k : Nat)
     unfold HANDLE_GEN_MOD at *
     omega
   unfold packHandle handleGen HANDLE_IDX_MOD HANDLE_GEN_MOD at *
+  omega
+
+/-! ## 4. vNext Ergonomics: Environment, UV Q8.8 Tiling & Meshlet Capacity -/
+
+theorem env64_and_postfx_16byte_aligned (k : Nat) :
+    (k * ENV64_BYTES) % 16 = 0 ∧ (k * POSTFX_PARAMS_BYTES) % 16 = 0 := by
+  unfold ENV64_BYTES POSTFX_PARAMS_BYTES
+  omega
+
+/-- Q8.8 UV tile decoder (`0` means legacy `1.0x = 256` in Q8.8). -/
+def uvTileEffectiveQ8 (q : Nat) : Nat :=
+  if q = 0 then 256 else q
+
+theorem uvTileEffectiveQ8_pos (q : Nat) : 1 ≤ uvTileEffectiveQ8 q := by
+  unfold uvTileEffectiveQ8
+  split <;> omega
+
+theorem uvTileQ8_unit_compat : uvTileEffectiveQ8 0 = 256 := rfl
+
+theorem meshlet_partition_within_cluster_caps (v t : Nat)
+    (hv : v ≤ CLUSTER_VTX) (ht : t ≤ CLUSTER_TRI) :
+    v ≤ 64 ∧ t ≤ 96 := by
+  unfold CLUSTER_VTX CLUSTER_TRI at *
   omega
 
 end BloomInvariants

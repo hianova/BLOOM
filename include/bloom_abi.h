@@ -132,7 +132,9 @@ BLOOM_STATIC_ASSERT(sizeof(BloomSpriteInst) == 32, "BloomSpriteInst must be 32 b
 
 enum {
     BLOOM_MAT_FLAG_PBR          = 1u << 0,
-    BLOOM_MAT_FLAG_DOUBLE_SIDED = 1u << 1
+    BLOOM_MAT_FLAG_DOUBLE_SIDED = 1u << 1,
+    BLOOM_MAT_FLAG_UNLIT        = 1u << 2,
+    BLOOM_MAT_FLAG_NO_FOG       = 1u << 3
 };
 
 typedef struct {
@@ -148,9 +150,41 @@ typedef struct {
     uint16_t flags;            /*  2 B */
     uint16_t emissive_tex;     /*  2 B: emissive RGB map */
     uint16_t ao_tex;           /*  2 B: ambient occlusion R map */
-    uint32_t pad1;             /*  4 B */
+    uint16_t uv_tile_q8[2];    /*  4 B: Q8.8 UV tiling scale (0 => 1.0x) */
 } BloomMaterial32;
 BLOOM_STATIC_ASSERT(sizeof(BloomMaterial32) == 32, "BloomMaterial32 must be 32 bytes");
+
+typedef struct {
+    float clear_rgba[4];       /* 16 B: RenderPass clear RGBA */
+    float sky_zenith[3];       /* 12 B: Upper hemisphere ambient tint */
+    float fog_density;         /*  4 B: Exponential squared fog density (0 = off) */
+    float sky_ground[3];       /* 12 B: Lower hemisphere ambient tint */
+    float exposure;            /*  4 B: Linear exposure multiplier (default 1.0) */
+    float fog_color[3];        /* 12 B: Fog color RGB */
+    float env_intensity;       /*  4 B: Global IBL multiplier (default 1.0) */
+} BloomEnvironment;
+BLOOM_STATIC_ASSERT(sizeof(BloomEnvironment) == 64, "BloomEnvironment must be 64 bytes");
+
+static inline BloomEnvironment bloom_environment_default(void) {
+    BloomEnvironment env = {
+        {0.043f, 0.059f, 0.090f, 1.0f},
+        {0.42f, 0.54f, 0.72f},
+        0.0f,
+        {0.10f, 0.12f, 0.16f},
+        1.0f,
+        {0.043f, 0.059f, 0.090f},
+        1.0f
+    };
+    return env;
+}
+
+static inline uint16_t bloom_uv_tile_q8(float scale) {
+    if (scale <= 0.0f) return 0u;
+    long q = lround((double)scale * 256.0);
+    if (q < 1) q = 1;
+    if (q > 65535) q = 65535;
+    return (uint16_t)q;
+}
 
 enum {
     BLOOM_LIGHT_DIR   = 0u,
@@ -255,9 +289,11 @@ enum {
 };
 
 enum {
-    BLOOM_OBJ_FLAG_CUTAWAY = 1u << 0,
-    BLOOM_OBJ_FLAG_HIDDEN  = 1u << 1,
-    BLOOM_OBJ_FLAG_PBR     = 1u << 2
+    BLOOM_OBJ_FLAG_CUTAWAY       = 1u << 0,
+    BLOOM_OBJ_FLAG_HIDDEN        = 1u << 1,
+    BLOOM_OBJ_FLAG_PBR           = 1u << 2,
+    BLOOM_OBJ_FLAG_VTX_MAT       = 1u << 3,
+    BLOOM_OBJ_FLAG_WAVE_GERSTNER = 1u << 4
 };
 
 typedef struct {
@@ -448,6 +484,45 @@ static inline void bloom_oct_decode(const int8_t in_i8[2], float out_n[3]) {
     out_n[0] = ox / len;
     out_n[1] = oy / len;
     out_n[2] = nz / len;
+}
+
+static inline float bloom_quantize_scale_f16(float s) {
+    return bloom_f16_to_f32(bloom_f32_to_f16(s));
+}
+
+/**
+ * Evaluate the 3-component world-space ocean wave displacement and surface normal
+ * matching `v_meshlet_pbr` (when BLOOM_OBJ_FLAG_WAVE_GERSTNER is active).
+ */
+static inline float bloom_eval_gerstner_wave(float wx, float wz, float t, float amp, float freq,
+                                             float *out_nx, float *out_ny, float *out_nz) {
+    if (amp <= 0.0f) {
+        if (out_nx) *out_nx = 0.0f;
+        if (out_ny) *out_ny = 1.0f;
+        if (out_nz) *out_nz = 0.0f;
+        return 0.0f;
+    }
+    const float f_eff = (freq > 0.01f) ? freq : 0.01f;
+    const float dx0 = 0.8213f, dz0 = 0.5705f, k0 = f_eff * 1.00f, a0 = amp * 0.52f;
+    const float dx1 = -0.6225f, dz1 = 0.7826f, k1 = f_eff * 1.63f, a1 = amp * 0.30f;
+    const float dx2 = 0.1806f, dz2 = -0.9836f, k2 = f_eff * 2.71f, a2 = amp * 0.18f;
+
+    float ph0 = (dx0 * wx + dz0 * wz) * k0 + t * 1.35f;
+    float ph1 = (dx1 * wx + dz1 * wz) * k1 - t * 1.75f;
+    float ph2 = (dx2 * wx + dz2 * wz) * k2 + t * 2.30f;
+
+    float y = a0 * sinf(ph0) + a1 * sinf(ph1) + a2 * sinf(ph2);
+    float c0 = a0 * k0 * cosf(ph0);
+    float c1 = a1 * k1 * cosf(ph1);
+    float c2 = a2 * k2 * cosf(ph2);
+
+    float dhdx = dx0 * c0 + dx1 * c1 + dx2 * c2;
+    float dhdz = dz0 * c0 + dz1 * c1 + dz2 * c2;
+    float inv_l = 1.0f / sqrtf(dhdx * dhdx + 1.0f + dhdz * dhdz);
+    if (out_nx) *out_nx = -dhdx * inv_l;
+    if (out_ny) *out_ny = inv_l;
+    if (out_nz) *out_nz = -dhdz * inv_l;
+    return y;
 }
 
 #ifdef __cplusplus

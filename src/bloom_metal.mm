@@ -39,6 +39,12 @@ struct VrsUniformsGpu {
 };
 BLOOM_STATIC_ASSERT(sizeof(VrsUniformsGpu) == 16, "VrsUniformsGpu must be 16 bytes");
 
+struct PostFxParamsGpu {
+    float threshold, intensity, vignette, exposure;
+    float dir_x, dir_y, inv_w, inv_h;
+};
+BLOOM_STATIC_ASSERT(sizeof(PostFxParamsGpu) == 32, "PostFxParamsGpu must be 32 bytes");
+
 static inline size_t align256(size_t n) {
     return (n + 255u) & ~size_t(255u);
 }
@@ -129,6 +135,25 @@ struct BloomGpu {
     uint32_t vrs_vp_w = 0u, vrs_vp_h = 0u;
     uint32_t vrs_phys_w = 0u, vrs_phys_h = 0u;
 
+    /* Opt-in HDR Bloom + Vignette Post-Processing */
+    BloomPostFxConfig postfx_cfg = bloom_postfx_default_config();
+    bool postfx_dirty = false;
+    std::string postfx_shader_path;
+    id<MTLLibrary> postfx_lib = nil;
+    id<MTLRenderPipelineState> p_mesh_cut_hdr = nil;
+    id<MTLRenderPipelineState> p_mesh_pbr_hdr = nil;
+    id<MTLRenderPipelineState> p_proxy_hdr = nil;
+    id<MTLRenderPipelineState> p_post_bright = nil;
+    id<MTLRenderPipelineState> p_post_blur = nil;
+    id<MTLRenderPipelineState> p_post_comp = nil;
+    id<MTLDepthStencilState> ds_postfx = nil;
+    id<MTLTexture> hdr_color_tex = nil;
+    id<MTLTexture> hdr_depth_tex = nil;
+    id<MTLTexture> bloom_tex_a = nil;
+    id<MTLTexture> bloom_tex_b = nil;
+    uint32_t hdr_w = 0u, hdr_h = 0u;
+    uint32_t bloom_w = 0u, bloom_h = 0u;
+
     BloomGpuStats stats{};
     std::atomic<double> async_last_gpu_ms{0.0};
     std::vector<BloomGlyphInst> scratch_glyphs;
@@ -148,7 +173,8 @@ static id<MTLComputePipelineState> make_cpso(id<MTLDevice> dev, id<MTLLibrary> l
 
 static id<MTLRenderPipelineState> make_rpso(id<MTLDevice> dev, id<MTLLibrary> lib,
                                             const char *vf, const char *ff, bool blend, bool premul,
-                                            MTLPixelFormat depth_fmt = MTLPixelFormatDepth32Float) {
+                                            MTLPixelFormat depth_fmt = MTLPixelFormatDepth32Float,
+                                            MTLPixelFormat color_fmt = MTLPixelFormatBGRA8Unorm) {
     NSError *err = nil;
     id<MTLFunction> v = [lib newFunctionWithName:[NSString stringWithUTF8String:vf]];
     id<MTLFunction> f = [lib newFunctionWithName:[NSString stringWithUTF8String:ff]];
@@ -156,7 +182,7 @@ static id<MTLRenderPipelineState> make_rpso(id<MTLDevice> dev, id<MTLLibrary> li
     MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
     d.vertexFunction = v;
     d.fragmentFunction = f;
-    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.colorAttachments[0].pixelFormat = color_fmt;
     d.depthAttachmentPixelFormat = depth_fmt;
     if (blend) {
         d.colorAttachments[0].blendingEnabled = YES;
@@ -249,6 +275,7 @@ BloomGpu *bloom_gpu_create(void *ca_metal_layer, const char *shader_path) {
         g->pbr_shader_path = dir + "bloom_pbr.metal";
         g->sprite_shader_path = dir + "bloom_sprite.metal";
         g->vrs_shader_path = dir + "bloom_vrs.metal";
+        g->postfx_shader_path = dir + "bloom_postfx.metal";
     }
     g->dev = MTLCreateSystemDefaultDevice();
     if (!g->dev) { delete g; return nullptr; }
@@ -572,6 +599,71 @@ static bool ensure_vrs_ready(BloomGpu *g, uint32_t vp_w, uint32_t vp_h, uint32_t
     return g->vrs_color_tex != nil && g->vrs_depth_tex != nil && g->vrs_rrm_buf[slot] != nil;
 }
 
+static bool ensure_postfx_ready(BloomGpu *g, uint32_t vp_w, uint32_t vp_h, bool use_pbr) {
+    if (!g->postfx_cfg.enabled || vp_w < 8u || vp_h < 8u) return false;
+    if (!g->postfx_lib) {
+        g->postfx_lib = compile_aux_lib(g->dev, g->postfx_shader_path, bloom_embedded_postfx_shader());
+        if (!g->postfx_lib) return false;
+        g->p_post_bright = make_rpso(g->dev, g->postfx_lib, "v_postfx_tri", "f_postfx_bright",
+                                     false, false, MTLPixelFormatInvalid, MTLPixelFormatRGBA16Float);
+        g->p_post_blur = make_rpso(g->dev, g->postfx_lib, "v_postfx_tri", "f_postfx_blur",
+                                   false, false, MTLPixelFormatInvalid, MTLPixelFormatRGBA16Float);
+        g->p_post_comp = make_rpso(g->dev, g->postfx_lib, "v_postfx_tri", "f_postfx_composite",
+                                   false, false, MTLPixelFormatDepth32Float, MTLPixelFormatBGRA8Unorm);
+        g->p_mesh_cut_hdr = make_rpso(g->dev, g->lib, "v_meshlet_cutaway", "f_obj_lit",
+                                      false, false, MTLPixelFormatDepth32Float, MTLPixelFormatRGBA16Float);
+        g->p_proxy_hdr = make_rpso(g->dev, g->lib, "v_tight_proxy_analytic", "f_tight_proxy_analytic",
+                                   true, true, MTLPixelFormatDepth32Float, MTLPixelFormatRGBA16Float);
+        MTLDepthStencilDescriptor *dsp = [[MTLDepthStencilDescriptor alloc] init];
+        dsp.depthCompareFunction = MTLCompareFunctionAlways;
+        dsp.depthWriteEnabled = NO;
+        g->ds_postfx = [g->dev newDepthStencilStateWithDescriptor:dsp];
+        if (!g->p_post_bright || !g->p_post_blur || !g->p_post_comp ||
+            !g->p_mesh_cut_hdr || !g->p_proxy_hdr || !g->ds_postfx) {
+            return false;
+        }
+    }
+    if (use_pbr && !g->p_mesh_pbr_hdr) {
+        if (!g->pbr_lib) return false;
+        g->p_mesh_pbr_hdr = make_rpso(g->dev, g->pbr_lib, "v_meshlet_pbr", "f_meshlet_pbr",
+                                      false, false, MTLPixelFormatDepth32Float, MTLPixelFormatRGBA16Float);
+        if (!g->p_mesh_pbr_hdr) return false;
+    }
+    uint32_t bw = std::max(1u, vp_w / 2u);
+    uint32_t bh = std::max(1u, vp_h / 2u);
+    if (g->hdr_w != vp_w || g->hdr_h != vp_h || !g->hdr_color_tex || !g->hdr_depth_tex ||
+        g->bloom_w != bw || g->bloom_h != bh || !g->bloom_tex_a || !g->bloom_tex_b) {
+        MTLTextureDescriptor *hd =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                               width:vp_w height:vp_h mipmapped:NO];
+        hd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        hd.storageMode = MTLStorageModePrivate;
+        hd.allowGPUOptimizedContents = YES;
+        g->hdr_color_tex = [g->dev newTextureWithDescriptor:hd];
+
+        MTLTextureDescriptor *dd =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                               width:vp_w height:vp_h mipmapped:NO];
+        dd.usage = MTLTextureUsageRenderTarget;
+        dd.storageMode = MTLStorageModeMemoryless;
+        dd.allowGPUOptimizedContents = YES;
+        g->hdr_depth_tex = [g->dev newTextureWithDescriptor:dd];
+
+        MTLTextureDescriptor *bd =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                               width:bw height:bh mipmapped:NO];
+        bd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        bd.storageMode = MTLStorageModePrivate;
+        bd.allowGPUOptimizedContents = YES;
+        g->bloom_tex_a = [g->dev newTextureWithDescriptor:bd];
+        g->bloom_tex_b = [g->dev newTextureWithDescriptor:bd];
+        g->hdr_w = vp_w; g->hdr_h = vp_h;
+        g->bloom_w = bw; g->bloom_h = bh;
+    }
+    return g->hdr_color_tex != nil && g->hdr_depth_tex != nil &&
+           g->bloom_tex_a != nil && g->bloom_tex_b != nil;
+}
+
 static void encode_hud_draws(BloomGpu *g, id<MTLRenderCommandEncoder> enc, uint32_t s,
                            const BloomFrameUniforms &u,
                            uint32_t opq_cnt, size_t off_oq,
@@ -632,7 +724,7 @@ static void encode_hud_draws(BloomGpu *g, id<MTLRenderCommandEncoder> enc, uint3
 static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint32_t vp_h,
                             bool force, bool headless, const GroundRequest *greq) {
     if (!g || !scene || vp_w == 0u || vp_h == 0u) return false;
-    if (!bloom_scene_is_dirty(scene) && !g->vrs_frame_dirty && !force) {
+    if (!bloom_scene_is_dirty(scene) && !g->vrs_frame_dirty && !g->postfx_dirty && !force) {
         g->stats.idle_skipped_frames++;
         return true;
     }
@@ -834,14 +926,17 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
     }
 
     bool use_vrs = ensure_vrs_ready(g, vp_w, vp_h, s);
+    bool use_postfx = (!use_vrs && g->postfx_cfg.enabled && ensure_postfx_ready(g, vp_w, vp_h, use_pbr));
     bool has_hud = (opq_cnt > 0u || sh_cnt > 0u || alp_cnt > 0u || gl_cnt > 0u || sp_cnt > 0u);
+    BloomEnvironment env = bloom_scene_get_environment(scene);
 
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-    rpd.colorAttachments[0].texture = use_vrs ? g->vrs_color_tex : color_target;
+    rpd.colorAttachments[0].texture = use_postfx ? g->hdr_color_tex : (use_vrs ? g->vrs_color_tex : color_target);
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-    rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.043, 0.059, 0.090, 1.0);
-    rpd.depthAttachment.texture = use_vrs ? g->vrs_depth_tex : g->depth_tex;
+    rpd.colorAttachments[0].clearColor = MTLClearColorMake(env.clear_rgba[0], env.clear_rgba[1],
+                                                           env.clear_rgba[2], env.clear_rgba[3]);
+    rpd.depthAttachment.texture = use_postfx ? g->hdr_depth_tex : (use_vrs ? g->vrs_depth_tex : g->depth_tex);
     rpd.depthAttachment.loadAction = MTLLoadActionClear;
     rpd.depthAttachment.storeAction = MTLStoreActionDontCare;
     rpd.depthAttachment.clearDepth = 1.0;
@@ -862,7 +957,10 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
         }
         [enc setDepthStencilState:g->ds_3d_write];
         [enc setCullMode:(any_double_sided ? MTLCullModeNone : MTLCullModeBack)];
-        [enc setRenderPipelineState:(use_pbr ? g->p_mesh_pbr : g->p_mesh_cut)];
+        id<MTLRenderPipelineState> mesh_pso =
+            use_postfx ? (use_pbr ? g->p_mesh_pbr_hdr : g->p_mesh_cut_hdr)
+                       : (use_pbr ? g->p_mesh_pbr : g->p_mesh_cut);
+        [enc setRenderPipelineState:mesh_pso];
         [enc setVertexBuffer:g->priv_surv_ids offset:0 atIndex:0];
         [enc setVertexBuffer:g->wc_ring[s] offset:off_mh atIndex:1];
         [enc setVertexBuffer:g->priv_vtx offset:0 atIndex:2];
@@ -870,11 +968,12 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
         [enc setVertexBuffer:g->wc_ring[s] offset:off_st atIndex:4];
         [enc setVertexBytes:&u length:sizeof(u) atIndex:5];
         if (use_pbr) {
-            uint32_t lmeta[4] = {lt_cnt, 0u, 0u, 0u};
+            uint32_t lmeta[4] = {lt_cnt, use_postfx ? 1u : 0u, 0u, 0u};
             [enc setFragmentBuffer:g->wc_ring[s] offset:off_mat atIndex:0];
             [enc setFragmentBuffer:g->wc_ring[s] offset:off_lt atIndex:1];
             [enc setFragmentBytes:lmeta length:sizeof(lmeta) atIndex:2];
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:3];
+            [enc setFragmentBytes:&env length:sizeof(env) atIndex:4];
             [enc setFragmentTexture:g->pbr_tex_array atIndex:0];
         }
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16
@@ -884,18 +983,67 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
     if (pr_cnt > 0u) {
         [enc setDepthStencilState:g->ds_3d_nowrite];
         [enc setCullMode:MTLCullModeNone];
-        [enc setRenderPipelineState:g->p_proxy];
+        [enc setRenderPipelineState:(use_postfx ? g->p_proxy_hdr : g->p_proxy)];
         [enc setVertexBuffer:g->wc_ring[s] offset:off_pr atIndex:0];
         [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
         [enc setFragmentBuffer:g->wc_ring[s] offset:off_pr atIndex:0];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:pr_cnt];
     }
-    if (!use_vrs) {
+    if (!use_vrs && !use_postfx) {
         encode_hud_draws(g, enc, s, u, opq_cnt, off_oq, sh_cnt, off_sh,
                        alp_cnt, off_aq, gl_cnt, off_gl, sp_cnt, off_sp, off_cl);
     }
     [enc endEncoding];
+
+    if (use_postfx) {
+        PostFxParamsGpu pf{
+            g->postfx_cfg.bloom_threshold,
+            g->postfx_cfg.bloom_intensity,
+            g->postfx_cfg.vignette,
+            (g->postfx_cfg.exposure_override > 0.0f) ? g->postfx_cfg.exposure_override : 1.0f,
+            1.0f, 0.0f, 1.0f / (float)g->bloom_w, 1.0f / (float)g->bloom_h
+        };
+        auto run_fullscreen = [&](id<MTLTexture> dst, id<MTLRenderPipelineState> pso,
+                                  id<MTLTexture> t0, id<MTLTexture> t1, const PostFxParamsGpu &params) {
+            MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+            pd.colorAttachments[0].texture = dst;
+            pd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> pe = [cmd renderCommandEncoderWithDescriptor:pd];
+            [pe setCullMode:MTLCullModeNone];
+            [pe setRenderPipelineState:pso];
+            if (t0) [pe setFragmentTexture:t0 atIndex:0];
+            if (t1) [pe setFragmentTexture:t1 atIndex:1];
+            [pe setFragmentBytes:&params length:sizeof(params) atIndex:0];
+            [pe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [pe endEncoding];
+        };
+        run_fullscreen(g->bloom_tex_a, g->p_post_bright, g->hdr_color_tex, nil, pf);
+        run_fullscreen(g->bloom_tex_b, g->p_post_blur, g->bloom_tex_a, nil, pf);
+        pf.dir_x = 0.0f; pf.dir_y = 1.0f;
+        run_fullscreen(g->bloom_tex_a, g->p_post_blur, g->bloom_tex_b, nil, pf);
+
+        MTLRenderPassDescriptor *cpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        cpd.colorAttachments[0].texture = color_target;
+        cpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        cpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+        cpd.depthAttachment.texture = g->depth_tex;
+        cpd.depthAttachment.loadAction = MTLLoadActionClear;
+        cpd.depthAttachment.storeAction = MTLStoreActionDontCare;
+        cpd.depthAttachment.clearDepth = 1.0;
+        id<MTLRenderCommandEncoder> ce2 = [cmd renderCommandEncoderWithDescriptor:cpd];
+        [ce2 setCullMode:MTLCullModeNone];
+        [ce2 setDepthStencilState:g->ds_postfx];
+        [ce2 setRenderPipelineState:g->p_post_comp];
+        [ce2 setFragmentTexture:g->hdr_color_tex atIndex:0];
+        [ce2 setFragmentTexture:g->bloom_tex_a atIndex:1];
+        [ce2 setFragmentBytes:&pf length:sizeof(pf) atIndex:0];
+        [ce2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        encode_hud_draws(g, ce2, s, u, opq_cnt, off_oq, sh_cnt, off_sh,
+                         alp_cnt, off_aq, gl_cnt, off_gl, sp_cnt, off_sp, off_cl);
+        [ce2 endEncoding];
+    }
 
     if (use_vrs) {
         bool hud_in_pass2 = has_hud;
@@ -1020,6 +1168,7 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
 
     bloom_scene_clear_dirty(scene);
     g->vrs_frame_dirty = false;
+    g->postfx_dirty = false;
     g->stats.submitted_cbs++;
     g->stats.last_cpu_pack_us = std::chrono::duration<double, std::micro>(t_cpu1 - t_cpu0).count();
     g->stats.last_wc_bytes = (uint32_t)total_wc;
@@ -1027,6 +1176,7 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
     g->stats.total_meshlets = mh_cnt;
     g->stats.vrs_supported = g->vrs_supported;
     g->stats.vrs_active = use_vrs;
+    g->stats.postfx_active = use_postfx;
     g->stats.vrs_phys_w = use_vrs ? g->vrs_phys_w : vp_w;
     g->stats.vrs_phys_h = use_vrs ? g->vrs_phys_h : vp_h;
     g->stats.vrs_pixel_ratio = use_vrs
@@ -1166,12 +1316,8 @@ BloomAtlas *bloom_gpu_get_atlas(BloomGpu *gpu) {
     return gpu ? gpu->atlas : nullptr;
 }
 
-uint16_t bloom_gpu_upload_texture_rgba8(BloomGpu *g, const uint8_t *rgba8,
-                                        uint32_t w, uint32_t h, bool generate_mips) {
-    if (!g || !rgba8 || w == 0u || h == 0u || !ensure_pbr_tex_array(g)) return 0u;
-    if (g->pbr_tex_used >= kPbrTexSlices) return 0u;
-
-    uint32_t slice = g->pbr_tex_used++;
+static uint16_t upload_tex_slice_internal(BloomGpu *g, uint32_t slice, const uint8_t *rgba8,
+                                          uint32_t w, uint32_t h, bool generate_mips) {
     size_t row_bytes = (size_t)kPbrTexDim * 4u;
     size_t tot_bytes = row_bytes * (size_t)kPbrTexDim;
     id<MTLBuffer> stg = [g->dev newBufferWithLength:tot_bytes
@@ -1195,8 +1341,25 @@ uint16_t bloom_gpu_upload_texture_rgba8(BloomGpu *g, const uint8_t *rgba8,
     [bl endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
-    g->stats.uploaded_textures = g->pbr_tex_used;
     return (uint16_t)(slice + 1u);
+}
+
+uint16_t bloom_gpu_upload_texture_rgba8(BloomGpu *g, const uint8_t *rgba8,
+                                        uint32_t w, uint32_t h, bool generate_mips) {
+    if (!g || !rgba8 || w == 0u || h == 0u || !ensure_pbr_tex_array(g)) return 0u;
+    if (g->pbr_tex_used >= kPbrTexSlices) return 0u;
+    uint32_t slice = g->pbr_tex_used++;
+    uint16_t tid = upload_tex_slice_internal(g, slice, rgba8, w, h, generate_mips);
+    g->stats.uploaded_textures = g->pbr_tex_used;
+    return tid;
+}
+
+bool bloom_gpu_update_texture_rgba8(BloomGpu *g, uint16_t tex_id, const uint8_t *rgba8,
+                                    uint32_t w, uint32_t h, bool generate_mips) {
+    if (!g || !rgba8 || w == 0u || h == 0u || tex_id == 0u || tex_id > g->pbr_tex_used || !g->pbr_tex_array) {
+        return false;
+    }
+    return upload_tex_slice_internal(g, (uint32_t)(tex_id - 1u), rgba8, w, h, generate_mips) == tex_id;
 }
 
 uint16_t bloom_gpu_upload_ktx2(BloomGpu *gpu, const uint8_t *ktx2_bytes, size_t len) {
@@ -1255,4 +1418,19 @@ void bloom_gpu_set_vrs_gaze(BloomGpu *gpu, float gaze_x, float gaze_y) {
 
 BloomVrsConfig bloom_gpu_get_vrs(const BloomGpu *gpu) {
     return gpu ? gpu->vrs_cfg : bloom_vrs_default_config();
+}
+
+void bloom_gpu_set_postfx(BloomGpu *gpu, const BloomPostFxConfig *cfg) {
+    if (!gpu) return;
+    BloomPostFxConfig next = cfg ? *cfg : bloom_postfx_default_config();
+    next.bloom_threshold = std::clamp(next.bloom_threshold, 0.0f, 16.0f);
+    next.bloom_intensity = std::clamp(next.bloom_intensity, 0.0f, 8.0f);
+    next.vignette = std::clamp(next.vignette, 0.0f, 2.0f);
+    next.exposure_override = std::clamp(next.exposure_override, 0.0f, 16.0f);
+    gpu->postfx_cfg = next;
+    gpu->postfx_dirty = true;
+}
+
+BloomPostFxConfig bloom_gpu_get_postfx(const BloomGpu *gpu) {
+    return gpu ? gpu->postfx_cfg : bloom_postfx_default_config();
 }

@@ -15,5 +15,6 @@
 #include "bloom_camera.h"
 #include "bloom_stream.h"
 #include "bloom_wire.h"
+#include "bloom_mesh_builder.h"
 
 #endif /* BLOOM_UMBRELLA_H */

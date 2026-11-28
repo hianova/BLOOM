@@ -13,7 +13,7 @@ FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework 
 BUILD_DIR = build
 LEAN_DIR = $(BUILD_DIR)/lean
 LEAN_MOD = $(LEAN_DIR)/BloomInvariants.olean
-CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o
+CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o
 MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o
 EMBED_HDR = $(BUILD_DIR)/bloom_embedded_shaders.h
 LIB_BLOOM = $(BUILD_DIR)/libbloom.a
@@ -24,6 +24,7 @@ BIN_SDK_TEST = $(BUILD_DIR)/test_bloom_sdk
 BIN_M2_TEST = $(BUILD_DIR)/test_bloom_m2
 BIN_VRS_TEST = $(BUILD_DIR)/test_bloom_vrs
 BIN_STREAM_TEST = $(BUILD_DIR)/test_bloom_stream_gpu
+BIN_V3_TEST = $(BUILD_DIR)/test_bloom_v3
 BIN_DEMO = $(BUILD_DIR)/bloom_studio_demo
 BIN_DEEP_SEA = $(BUILD_DIR)/bloom_deep_sea_demo
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
@@ -32,7 +33,7 @@ BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 
 .PHONY: all lib test test-core gate-ci gate-conformance gate-lean demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
+all: $(LIB_BLOOM) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
@@ -76,6 +77,10 @@ $(BUILD_DIR)/bloom_wire.o: src/bloom_wire.c include/bloom_wire.h include/bloom_s
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/bloom_mesh_builder.o: src/bloom_mesh_builder.c include/bloom_mesh_builder.h include/bloom_scene.h include/bloom_abi.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/bloom_atlas_mac.o: src/bloom_atlas_mac.m include/bloom_atlas.h include/bloom_scene.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) -c $< -o $@
@@ -116,6 +121,10 @@ $(BIN_STREAM_TEST): tests/test_bloom_stream_gpu.mm include/bloom.h $(LIB_BLOOM) 
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) tests/test_bloom_stream_gpu.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $@
 
+$(BIN_V3_TEST): tests/test_bloom_v3.mm include/bloom.h $(LIB_BLOOM) Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) tests/test_bloom_v3.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $@
+
 $(BIN_DEMO): examples/bloom_studio_demo.mm $(LIB_BLOOM) Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) examples/bloom_studio_demo.mm $(LIB_BLOOM) $(FRAMEWORKS) -o $@
@@ -153,6 +162,7 @@ test: all
 	$(BIN_M2_TEST) --multi-bobc $(BUILD_DIR)/multi_sample.bobc
 	$(BIN_VRS_TEST)
 	$(BIN_STREAM_TEST)
+	$(BIN_V3_TEST)
 
 gate-ci: test
 	@echo "=== Gate 1: Zero Coupling Audit (Zero FLOW/INFO/SDL/ge_host_if) ==="
