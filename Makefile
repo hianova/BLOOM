@@ -25,13 +25,14 @@ BIN_M2_TEST = $(BUILD_DIR)/test_bloom_m2
 BIN_VRS_TEST = $(BUILD_DIR)/test_bloom_vrs
 BIN_STREAM_TEST = $(BUILD_DIR)/test_bloom_stream_gpu
 BIN_DEMO = $(BUILD_DIR)/bloom_studio_demo
+BIN_DEEP_SEA = $(BUILD_DIR)/bloom_deep_sea_demo
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 
-.PHONY: all lib test test-core gate-ci gate-conformance gate-lean demo clean
+.PHONY: all lib test test-core gate-ci gate-conformance gate-lean demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_DEMO)
+all: $(LIB_BLOOM) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
@@ -119,6 +120,10 @@ $(BIN_DEMO): examples/bloom_studio_demo.mm $(LIB_BLOOM) Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) examples/bloom_studio_demo.mm $(LIB_BLOOM) $(FRAMEWORKS) -o $@
 
+$(BIN_DEEP_SEA): examples/bloom_deep_sea_demo.mm $(LIB_BLOOM) Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) examples/bloom_deep_sea_demo.mm $(LIB_BLOOM) $(FRAMEWORKS) -o $@
+
 test-core: $(BIN_CORE_TEST)
 	@mkdir -p $(BUILD_DIR)
 	python3 tools/bloom_import.py emit-sample-glb $(BUILD_DIR)/sample_mesh.glb
@@ -186,6 +191,9 @@ gate-lean: $(LEAN_MOD)
 
 demo: $(BIN_DEMO)
 	$(BIN_DEMO)
+
+demo-deep-sea: $(BIN_DEEP_SEA)
+	$(BIN_DEEP_SEA)
 
 clean:
 	rm -rf $(BUILD_DIR)
