@@ -126,6 +126,7 @@ typedef struct {
     uint16_t sprite_uv_unorm16[4];
     uint32_t sprite_tint_rgba8;
     bool sprite_nearest;
+    uint16_t sprite_tex_id;
 } BloomUiNodeDesc;
 
 typedef struct {
@@ -261,6 +262,11 @@ const char *bloom_scene_get_ui_preedit(const BloomScene *scene, BloomHandle ui);
 int32_t bloom_scene_get_ui_selected(const BloomScene *scene, BloomHandle ui);
 bool bloom_scene_set_ui_selected(BloomScene *scene, BloomHandle ui, int32_t idx);
 bool bloom_scene_set_ui_progress(BloomScene *scene, BloomHandle ui, float t);
+bool bloom_scene_set_ui_sprite(BloomScene *scene, BloomHandle ui, uint16_t tex_id, const uint16_t uv_unorm16[4]);
+bool bloom_scene_set_ui_options(BloomScene *scene, BloomHandle ui, const char *options_pipe);
+bool bloom_scene_set_ui_rect(BloomScene *scene, BloomHandle ui, float x, float y, float w, float h);
+bool bloom_scene_set_ui_style(BloomScene *scene, BloomHandle ui,
+                              uint32_t fill_rgba8, uint32_t border_rgba8, uint32_t text_rgba8);
 
 /** Unified Embodied Inspection Getters (for SDK & Vision Modules) */
 uint32_t bloom_scene_get_object_slot_count(const BloomScene *scene);

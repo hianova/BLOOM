@@ -1,3 +1,4 @@
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -89,6 +90,10 @@ struct BloomGpu {
     /* Private+Opt R8Unorm font atlas + RGBA8 sprite atlas + Memoryless Depth32Float */
     id<MTLTexture> atlas_tex = nil;
     id<MTLTexture> sprite_atlas_tex = nil;
+    id<MTLTexture> ext_iosurface_tex = nil;
+    uint32_t ext_iosurface_id = 0u;
+    size_t ext_iosurface_w = 0u;
+    size_t ext_iosurface_h = 0u;
     id<MTLTexture> depth_tex = nil;
     id<MTLTexture> hl_color_tex = nil;
     uint32_t cur_w = 0u, cur_h = 0u;
@@ -670,6 +675,7 @@ static void encode_hud_draws(BloomGpu *g, id<MTLRenderCommandEncoder> enc, uint3
                            uint32_t sh_cnt, size_t off_sh,
                            uint32_t alp_cnt, size_t off_aq,
                            uint32_t gl_cnt, size_t off_gl,
+                           const BloomSpriteInst *sp_ptr,
                            uint32_t sp_cnt, size_t off_sp,
                            size_t off_cl) {
     [enc setCullMode:MTLCullModeNone];
@@ -709,15 +715,31 @@ static void encode_hud_draws(BloomGpu *g, id<MTLRenderCommandEncoder> enc, uint3
         [enc setFragmentTexture:g->atlas_tex atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:gl_cnt];
     }
-    if (sp_cnt > 0u && g->p_hud_sprite) {
+    if (sp_cnt > 0u && g->p_hud_sprite && sp_ptr) {
         [enc setDepthStencilState:g->ds_ui_blend];
         [enc setRenderPipelineState:g->p_hud_sprite];
         [enc setVertexBuffer:g->wc_ring[s] offset:off_sp atIndex:0];
         [enc setVertexBuffer:g->wc_ring[s] offset:off_cl atIndex:1];
         [enc setVertexBytes:&u length:sizeof(u) atIndex:2];
         [enc setFragmentBuffer:g->wc_ring[s] offset:off_sp atIndex:0];
-        [enc setFragmentTexture:g->sprite_atlas_tex atIndex:0];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:sp_cnt];
+        uint32_t i = 0u;
+        while (i < sp_cnt) {
+            uint16_t tid = sp_ptr[i].tex_id;
+            uint32_t run_end = i + 1u;
+            while (run_end < sp_cnt && sp_ptr[run_end].tex_id == tid) {
+                ++run_end;
+            }
+            id<MTLTexture> tex = (tid == 1u && g->ext_iosurface_tex)
+                                     ? g->ext_iosurface_tex
+                                     : g->sprite_atlas_tex;
+            [enc setFragmentTexture:tex atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                    vertexStart:0
+                    vertexCount:4
+                  instanceCount:(run_end - i)
+                   baseInstance:i];
+            i = run_end;
+        }
     }
 }
 
@@ -992,7 +1014,7 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
     }
     if (!use_vrs && !use_postfx) {
         encode_hud_draws(g, enc, s, u, opq_cnt, off_oq, sh_cnt, off_sh,
-                       alp_cnt, off_aq, gl_cnt, off_gl, sp_cnt, off_sp, off_cl);
+                       alp_cnt, off_aq, gl_cnt, off_gl, sp_ptr, sp_cnt, off_sp, off_cl);
     }
     [enc endEncoding];
 
@@ -1041,7 +1063,7 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
         [ce2 setFragmentBytes:&pf length:sizeof(pf) atIndex:0];
         [ce2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         encode_hud_draws(g, ce2, s, u, opq_cnt, off_oq, sh_cnt, off_sh,
-                         alp_cnt, off_aq, gl_cnt, off_gl, sp_cnt, off_sp, off_cl);
+                         alp_cnt, off_aq, gl_cnt, off_gl, sp_ptr, sp_cnt, off_sp, off_cl);
         [ce2 endEncoding];
     }
 
@@ -1068,7 +1090,7 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
         [enc2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         if (hud_in_pass2) {
             encode_hud_draws(g, enc2, s, u, opq_cnt, off_oq, sh_cnt, off_sh,
-                           alp_cnt, off_aq, gl_cnt, off_gl, sp_cnt, off_sp, off_cl);
+                           alp_cnt, off_aq, gl_cnt, off_gl, sp_ptr, sp_cnt, off_sp, off_cl);
         }
         [enc2 endEncoding];
     }
@@ -1384,6 +1406,42 @@ uint16_t bloom_gpu_upload_ktx2(BloomGpu *gpu, const uint8_t *ktx2_bytes, size_t 
 BloomGpuStats bloom_gpu_get_stats(const BloomGpu *gpu) {
     BloomGpuStats empty{};
     return gpu ? gpu->stats : empty;
+}
+
+bool bloom_gpu_set_external_iosurface(BloomGpu *gpu, void *iosurface_ref) {
+    if (!gpu) return false;
+    if (!iosurface_ref) {
+        gpu->ext_iosurface_tex = nil;
+        gpu->ext_iosurface_id = 0u;
+        gpu->ext_iosurface_w = 0u;
+        gpu->ext_iosurface_h = 0u;
+        return true;
+    }
+    IOSurfaceRef surf = (IOSurfaceRef)iosurface_ref;
+    size_t w = IOSurfaceGetWidth(surf);
+    size_t h = IOSurfaceGetHeight(surf);
+    if (w == 0u || h == 0u) return false;
+    uint32_t sid = (uint32_t)IOSurfaceGetID(surf);
+    if (gpu->ext_iosurface_tex && sid != 0u && sid == gpu->ext_iosurface_id &&
+        w == gpu->ext_iosurface_w && h == gpu->ext_iosurface_h) {
+        return true;
+    }
+    OSType pf = IOSurfaceGetPixelFormat(surf);
+    MTLPixelFormat mpf = (pf == 0x52474241u /* 'RGBA' */) ? MTLPixelFormatRGBA8Unorm
+                                                          : MTLPixelFormatBGRA8Unorm;
+    MTLTextureDescriptor *desc =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:mpf
+                                                           width:(NSUInteger)w
+                                                          height:(NSUInteger)h
+                                                       mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> tex = [gpu->dev newTextureWithDescriptor:desc iosurface:surf plane:0];
+    if (!tex) return false;
+    gpu->ext_iosurface_tex = tex;
+    gpu->ext_iosurface_id = sid;
+    gpu->ext_iosurface_w = w;
+    gpu->ext_iosurface_h = h;
+    return true;
 }
 
 bool bloom_gpu_vrs_supported(const BloomGpu *gpu) {

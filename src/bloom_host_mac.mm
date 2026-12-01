@@ -53,6 +53,11 @@ static uint32_t map_modifiers(NSEventModifierFlags flags) {
     cbs_ptr->on_input(cbs_ptr->userdata, &ev);
 }
 
+- (void)mouseDown:(NSEvent *)event {
+    if (self.window) [self.window makeFirstResponder:self];
+    [super mouseDown:event];
+}
+
 - (void)keyDown:(NSEvent *)event {
     if (initialized && cbs_ptr && cbs_ptr->on_input) {
         BloomInputEvent ev = {};
@@ -61,7 +66,33 @@ static uint32_t map_modifiers(NSEventModifierFlags flags) {
         ev.modifiers = map_modifiers(event.modifierFlags);
         cbs_ptr->on_input(cbs_ptr->userdata, &ev);
     }
-    [self interpretKeyEvents:@[event]];
+    if ((event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) == 0) {
+        [self interpretKeyEvents:@[event]];
+    }
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ((event.modifierFlags & NSEventModifierFlagCommand) != 0) {
+        uint16_t kc = event.keyCode;
+        if (kc == 12u) {
+            [NSApp terminate:nil];
+            return YES;
+        }
+        if (kc == 13u) {
+            if (self.window) [self.window performClose:nil];
+            return YES;
+        }
+        if (initialized && cbs_ptr && cbs_ptr->on_input &&
+            (kc == 0u || kc == 7u || kc == 8u || kc == 9u || kc == 51u || kc == 123u || kc == 124u)) {
+            BloomInputEvent ev = {};
+            ev.type = BLOOM_EVENT_KEY_DOWN;
+            ev.key_code = kc;
+            ev.modifiers = map_modifiers(event.modifierFlags);
+            cbs_ptr->on_input(cbs_ptr->userdata, &ev);
+            return YES;
+        }
+    }
+    return [super performKeyEquivalent:event];
 }
 
 - (void)doCommandBySelector:(SEL)selector {
@@ -142,6 +173,15 @@ static uint32_t map_modifiers(NSEventModifierFlags flags) {
 @end
 
 @implementation BloomAppDelegate
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    (void)notification;
+    [NSApp activateIgnoringOtherApps:YES];
+    if (window) {
+        [window makeKeyAndOrderFront:nil];
+        if (view) [window makeFirstResponder:view];
+    }
+}
+
 - (void)syncScale {
     CGFloat sc = window.backingScaleFactor > 0.0 ? window.backingScaleFactor : 1.0;
     view.metalLayer.contentsScale = sc;
@@ -272,14 +312,50 @@ int bloom_host_run_cocoa(const char *title, uint32_t width_pt, uint32_t height_p
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 
-        NSRect rc = NSMakeRect(120, 120, width_pt, height_pt);
+        if ([NSApp mainMenu] == nil) {
+            NSMenu *menubar = [[NSMenu alloc] init];
+            NSMenuItem *appMenuItem = [[NSMenuItem alloc] init];
+            [menubar addItem:appMenuItem];
+            NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Application"];
+            NSString *appName = [[NSProcessInfo processInfo] processName];
+            NSMenuItem *hideItem = [[NSMenuItem alloc]
+                initWithTitle:[NSString stringWithFormat:@"Hide %@", appName]
+                       action:@selector(hide:)
+                keyEquivalent:@"h"];
+            NSMenuItem *quitItem = [[NSMenuItem alloc]
+                initWithTitle:[NSString stringWithFormat:@"Quit %@", appName]
+                       action:@selector(terminate:)
+                keyEquivalent:@"q"];
+            [appMenu addItem:hideItem];
+            [appMenu addItem:[NSMenuItem separatorItem]];
+            [appMenu addItem:quitItem];
+            [appMenuItem setSubmenu:appMenu];
+
+            NSMenuItem *winMenuItem = [[NSMenuItem alloc] init];
+            [menubar addItem:winMenuItem];
+            NSMenu *winMenu = [[NSMenu alloc] initWithTitle:@"Window"];
+            [winMenu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+            [winMenu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
+            [winMenuItem setSubmenu:winMenu];
+            [NSApp setMainMenu:menubar];
+            [NSApp setWindowsMenu:winMenu];
+        }
+
+        NSRect vis = [[NSScreen mainScreen] visibleFrame];
+        CGFloat cw = (CGFloat)width_pt;
+        CGFloat ch = (CGFloat)height_pt;
+        if (vis.size.width > 100.0 && cw > vis.size.width) cw = vis.size.width;
+        if (vis.size.height > 100.0 && ch > vis.size.height) ch = vis.size.height;
+        NSRect rc = NSMakeRect(vis.origin.x + (vis.size.width - cw) * 0.5,
+                               vis.origin.y + (vis.size.height - ch) * 0.5,
+                               cw, ch);
         NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                  NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
         NSWindow *win = [[NSWindow alloc] initWithContentRect:rc styleMask:mask
                                                       backing:NSBackingStoreBuffered defer:NO];
         win.title = [NSString stringWithUTF8String:(title ? title : "BLOOM vNext")];
 
-        BloomMetalView *vw = [[BloomMetalView alloc] initWithFrame:rc];
+        BloomMetalView *vw = [[BloomMetalView alloc] initWithFrame:NSMakeRect(0.0, 0.0, cw, ch)];
         vw.wantsLayer = YES;
         vw.markedBuf = @"";
         vw.markedRng = NSMakeRange(NSNotFound, 0);
@@ -294,6 +370,7 @@ int bloom_host_run_cocoa(const char *title, uint32_t width_pt, uint32_t height_p
         del->last_ticks = mach_absolute_time();
         del->running = YES;
         win.delegate = del;
+        NSApp.delegate = del;
 
         [del syncScale];
         [win makeFirstResponder:vw];

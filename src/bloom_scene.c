@@ -47,7 +47,7 @@ typedef struct {
     float slider_t;
     bool toggle_on;
     float scroll_y;
-    char text_buf[128];
+    char text_buf[256];
     int32_t selected_idx;
     float progress_t;
 } StateEntry;
@@ -61,8 +61,8 @@ typedef struct {
     char id_buf[64];
     char label_buf[128];
     char placeholder_buf[64];
-    char options_buf[256];
-    char text_buf[128];
+    char options_buf[1024];
+    char text_buf[256];
     char preedit_buf[64];
     float x, y, w, h;
     float clip_x, clip_y, clip_w, clip_h;
@@ -254,7 +254,7 @@ BloomScene *bloom_scene_create(void) {
     BloomScene *s = (BloomScene *)calloc(1u, sizeof(BloomScene));
     if (!s) return NULL;
     /* Slot 0 reserved as BLOOM_HANDLE_NULL sentinel */
-    if (!grow_array((void **)&s->objs, &s->obj_cap, 32u, sizeof(ObjectSlot))) {
+    if (!grow_array((void **)&s->objs, &s->obj_cap, 32u, sizeof(ObjectSlot)) || !s->objs) {
         bloom_scene_destroy(s);
         return NULL;
     }
@@ -1108,6 +1108,58 @@ bool bloom_scene_set_ui_progress(BloomScene *s, BloomHandle ui, float t) {
     return true;
 }
 
+bool bloom_scene_set_ui_sprite(BloomScene *s, BloomHandle ui, uint16_t tex_id, const uint16_t uv_unorm16[4]) {
+    UiSlot *u = get_ui_mut(s, ui);
+    if (!u) return false;
+    u->desc.sprite_tex_id = tex_id;
+    if (uv_unorm16) memcpy(u->desc.sprite_uv_unorm16, uv_unorm16, 8u);
+    s->ui_dirty = true;
+    return true;
+}
+
+static uint32_t split_options(const char *pipe, const char **ptrs, uint32_t *lens, uint32_t max_n);
+
+bool bloom_scene_set_ui_options(BloomScene *s, BloomHandle ui, const char *options_pipe) {
+    UiSlot *u = get_ui_mut(s, ui);
+    if (!u) return false;
+    snprintf(u->options_buf, sizeof(u->options_buf), "%s", options_pipe ? options_pipe : "");
+    u->desc.options_pipe = u->options_buf;
+    const char *ptrs[16]; uint32_t lens[16];
+    uint32_t n = split_options(u->options_buf, ptrs, lens, 16u);
+    if (n == 0u) u->selected_idx = 0;
+    else if (u->selected_idx < 0 || (uint32_t)u->selected_idx >= n) u->selected_idx = 0;
+    s->ui_dirty = true;
+    return true;
+}
+
+bool bloom_scene_set_ui_rect(BloomScene *s, BloomHandle ui, float x, float y, float w, float h) {
+    UiSlot *u = get_ui_mut(s, ui);
+    if (!u) return false;
+    if (u->desc.x == x && u->desc.y == y && u->desc.w == w && u->desc.h == h) return true;
+    u->desc.x = x;
+    u->desc.y = y;
+    u->desc.w = w;
+    u->desc.h = h;
+    s->ui_dirty = true;
+    return true;
+}
+
+bool bloom_scene_set_ui_style(BloomScene *s, BloomHandle ui,
+                              uint32_t fill_rgba8, uint32_t border_rgba8, uint32_t text_rgba8) {
+    UiSlot *u = get_ui_mut(s, ui);
+    if (!u) return false;
+    if (u->desc.fill_rgba8 == fill_rgba8 &&
+        u->desc.border_rgba8 == border_rgba8 &&
+        u->desc.text_rgba8 == text_rgba8) {
+        return true;
+    }
+    u->desc.fill_rgba8 = fill_rgba8;
+    u->desc.border_rgba8 = border_rgba8;
+    u->desc.text_rgba8 = text_rgba8;
+    s->ui_dirty = true;
+    return true;
+}
+
 static void emit_quad(BloomScene *s, float x, float y, float w, float h,
                       uint32_t fill, uint32_t border, float r_px, float bw_px,
                       uint16_t clip_id, uint16_t z_order,
@@ -1263,7 +1315,7 @@ static void layout_ui_recursive(BloomScene *s, uint32_t ui_idx, uint16_t clip_id
                       u->desc.radius_px, bw, clip_id, (uint16_t)(z_base + 1u), (uint16_t)ui_idx, 0u, 0u);
         }
         emit_sprite(s, u->x, u->y, u->w, u->h, u->desc.sprite_uv_unorm16, u->desc.sprite_tint_rgba8,
-                    u->desc.radius_px, u->desc.sprite_nearest ? 1u : 0u, 0u,
+                    u->desc.radius_px, u->desc.sprite_nearest ? 1u : 0u, u->desc.sprite_tex_id,
                     clip_id, (uint16_t)(z_base + 2u), (uint16_t)ui_idx);
     } else if (!(u->desc.kind == BLOOM_UI_PANEL && (fill >> 24u) == 0u && (bw <= 0.1f || (bdr >> 24u) == 0u))) {
         emit_quad(s, u->x, u->y, u->w, u->h, fill, bdr,
@@ -1315,19 +1367,33 @@ static void layout_ui_recursive(BloomScene *s, uint32_t ui_idx, uint16_t clip_id
                   u->desc.radius_px, 0.0f, clip_id, (uint16_t)(z_base + 2u), (uint16_t)ui_idx, 1u, 0u);
     } else if (u->desc.kind == BLOOM_UI_TEXT_INPUT) {
         float pad = u->desc.pad > 0.0f ? u->desc.pad : 10.0f;
-        char disp[196];
+        char disp[324];
         bool is_empty = (!u->text_buf[0] && !u->preedit_buf[0]);
         if (u->preedit_buf[0]) {
             snprintf(disp, sizeof(disp), "%s[%s]", u->text_buf, u->preedit_buf);
         } else if (u->text_buf[0]) {
             snprintf(disp, sizeof(disp), "%s%s", u->text_buf, (u->self == s->focused_ui) ? "|" : "");
+        } else if (u->self == s->focused_ui) {
+            snprintf(disp, sizeof(disp), "|");
+            is_empty = false;
         } else {
             snprintf(disp, sizeof(disp), "%s", u->placeholder_buf[0] ? u->placeholder_buf : "");
         }
+        const char *vis = disp;
+        float avail_w = u->w - 2.0f * pad;
+        if (!is_empty && s->text_measure_fn && avail_w > 8.0f) {
+            for (;;) {
+                float mw = 0.0f, mh = 0.0f;
+                s->text_measure_fn(s->text_measure_ud, vis, fpx, 0.0f, &mw, &mh);
+                if (mw <= avail_w || !vis[0]) break;
+                ++vis;
+                while (*vis && (((uint8_t)*vis & 0xC0u) == 0x80u)) ++vis;
+            }
+        }
         uint32_t col = is_empty ? BLOOM_RGBA(0x76, 0x86, 0x9C, 0xFF) : tcol;
-        if (disp[0]) {
+        if (vis[0]) {
             emit_text(s, u->key, u->x + pad, u->y + (u->h - fpx * 1.2f) * 0.5f,
-                      u->w - 2.0f * pad, u->h, fpx, col, clip_id, (uint16_t)(z_base + 5u), false, disp);
+                      avail_w, u->h, fpx, col, clip_id, (uint16_t)(z_base + 5u), false, vis);
         }
     } else if (u->desc.kind == BLOOM_UI_TABS) {
         const char *ptrs[16]; uint32_t lens[16];
@@ -1370,19 +1436,19 @@ static void layout_ui_recursive(BloomScene *s, uint32_t ui_idx, uint16_t clip_id
             float opt_h = u->h > 20.0f ? u->h : 34.0f;
             float base_y = u->y + u->h + 4.0f;
             emit_quad(s, u->x, base_y, u->w, opt_h * (float)n, BLOOM_RGBA(0x1B, 0x26, 0x38, 0xFF),
-                      BLOOM_RGBA(0x40, 0x88, 0xC8, 0xFF), 6.0f, 1.0f, 0u, (uint16_t)(z_base + 200u), (uint16_t)ui_idx, 100u, 0u);
+                      BLOOM_RGBA(0x40, 0x88, 0xC8, 0xFF), 6.0f, 1.0f, 0u, 12000u, (uint16_t)ui_idx, 100u, 0u);
             for (uint32_t k = 0u; k < n; ++k) {
                 float oy = base_y + (float)k * opt_h;
                 if ((int32_t)k == u->selected_idx) {
                     emit_quad(s, u->x + 2.0f, oy + 2.0f, u->w - 4.0f, opt_h - 4.0f, BLOOM_RGBA(0x2A, 0x56, 0x86, 0xFF),
-                              0u, 4.0f, 0.0f, 0u, (uint16_t)(z_base + 201u), (uint16_t)ui_idx, (uint8_t)(101u + k), 0u);
+                              0u, 4.0f, 0.0f, 0u, 12001u, (uint16_t)ui_idx, (uint8_t)(101u + k), 0u);
                 }
                 char seg[64];
                 uint32_t clen = lens[k] < 63u ? lens[k] : 63u;
                 memcpy(seg, ptrs[k], clen);
                 seg[clen] = '\0';
                 emit_text(s, u->key ^ (k + 0x100u), u->x + 12.0f, oy + (opt_h - fpx * 1.2f) * 0.5f,
-                          u->w - 24.0f, opt_h, fpx, tcol, 0u, (uint16_t)(z_base + 205u), false, seg);
+                          u->w - 24.0f, opt_h, fpx, tcol, 0u, 12005u, false, seg);
             }
         }
     }
@@ -1836,9 +1902,13 @@ bool bloom_scene_handle_input(BloomScene *s, const BloomInputEvent *ev) {
     } else if (ev->type == BLOOM_EVENT_KEY_DOWN) {
         UiSlot *fu = get_ui_mut(s, s->focused_ui);
         if (fu && !fu->desc.disabled && fu->desc.kind == BLOOM_UI_TEXT_INPUT && fu->z_order >= modal_z &&
-            (ev->key_code == 51u || ev->key_code == 8u)) {
+            (ev->key_code == 51u || ev->key_code == 117u)) {
             if (fu->preedit_buf[0]) {
                 fu->preedit_buf[0] = '\0';
+            } else if ((ev->modifiers & BLOOM_MOD_SUPER) != 0u) {
+                fu->text_buf[0] = '\0';
+                StateEntry *se = state_store_get_or_create(s, fu->key, NULL);
+                if (se) se->text_buf[0] = '\0';
             } else {
                 size_t len = strlen(fu->text_buf);
                 while (len > 0u && (((uint8_t)fu->text_buf[len - 1u] & 0xC0u) == 0x80u)) --len;
@@ -1849,7 +1919,7 @@ bool bloom_scene_handle_input(BloomScene *s, const BloomInputEvent *ev) {
             }
             s->ui_dirty = true;
             consumed = true;
-        } else if ((ev->key_code == 48u || ev->key_code == 9u) && s->ui_cnt > 1u) {
+        } else if (ev->key_code == 48u && (ev->modifiers & BLOOM_MOD_SUPER) == 0u && s->ui_cnt > 1u) {
             uint32_t cur = (s->focused_ui != BLOOM_HANDLE_NULL) ? handle_index(s->focused_ui) : 0u;
             for (uint32_t step = 1u; step < s->ui_cnt; ++step) {
                 uint32_t idx = ((cur + step - 1u) % (s->ui_cnt - 1u)) + 1u;

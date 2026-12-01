@@ -126,7 +126,11 @@ bool bloom_gpu_render_grounded(BloomGpu *gpu, BloomScene *scene,
                                BloomGroundedGpu32 *out_stats, uint32_t max_slots,
                                BloomPickGpuResult *out_pick);
 
+/** Return hardware GPU stats for the most recent frame. */
 BloomGpuStats bloom_gpu_get_stats(const BloomGpu *gpu);
+
+/** Bind a zero-copy external BGRA8/RGBA8 IOSurfaceRef for sprite tex_id == 1 (NULL unbinds). */
+bool bloom_gpu_set_external_iosurface(BloomGpu *gpu, void *iosurface_ref);
 
 /** Query whether the Metal device supports hardware MTLRasterizationRateMap. */
 bool bloom_gpu_vrs_supported(const BloomGpu *gpu);

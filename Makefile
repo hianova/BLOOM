@@ -8,7 +8,7 @@ LEANCHECKER ?= leanchecker
 CFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -Iinclude
 OBJCFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude
 CXXFLAGS = -std=c++17 -ObjC++ -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude
-FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework CoreText -framework CoreGraphics -framework Foundation
+FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework CoreText -framework CoreGraphics -framework Foundation -framework IOSurface
 
 BUILD_DIR = build
 LEAN_DIR = $(BUILD_DIR)/lean
