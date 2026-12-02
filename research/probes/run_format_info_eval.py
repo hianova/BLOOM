@@ -6,7 +6,7 @@ Executes ../build/format_ssot_bench to emit all candidate 3D/2D SSOT formats wit
 128-bit bit-exact roundtrip verification, then measures intrinsic information density
 (bpb, eta%), Hutter INF1 compressed size, SHA-256 zero-heap roundtrip fidelity,
 zlib-9 / lzma-9 baselines, multi-scene boilerplate (eval-mdl-group), hot-reload
-edit locality (ncd), and isolated 2D HUD SVG vs Binary density using /path/to/user/Documents/INFO.
+edit locality (ncd), and isolated 2D HUD SVG vs Binary density using sibling INFO.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import lzma
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,8 @@ DEFAULT_CORPUS_DIR = BUILD_DIR / "fmt_corpus"
 DEFAULT_META_JSON = BUILD_DIR / "fmt_codec_meta.json"
 DEFAULT_OUT_JSON = BUILD_DIR / "format_info_results.json"
 
-INFO_DIR = Path("/path/to/user/Documents/INFO")
+FLEET_ROOT = Path(os.environ.get("FLEET_ROOT") or PROBES_DIR.parents[2])
+INFO_DIR = FLEET_ROOT / "INFO"
 INFO_BIN = INFO_DIR / "build" / "info"
 INFO_DECOMP_BIN = INFO_DIR / "build" / "info_decomp"
 

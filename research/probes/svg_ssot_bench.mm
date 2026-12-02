@@ -2569,6 +2569,26 @@ static std::string make_synthetic_svg(uint32_t target_nodes, bool include_virtua
     return ss.str();
 }
 
+static std::string resolve_studio_svg_path() {
+    const char *rel = "research/probes/fixtures/studio_inspector_v9.svg";
+    std::vector<std::string> cands;
+    if (const char *bloom_root = std::getenv("BLOOM_ROOT"); bloom_root && *bloom_root) {
+        cands.push_back(std::string(bloom_root) + "/" + rel);
+    }
+    if (const char *fleet_root = std::getenv("FLEET_ROOT"); fleet_root && *fleet_root) {
+        cands.push_back(std::string(fleet_root) + "/BLOOM/" + rel);
+    }
+    cands.push_back("fixtures/studio_inspector_v9.svg");
+    cands.push_back(rel);
+    for (const auto &c : cands) {
+        if (FILE *f = std::fopen(c.c_str(), "rb")) {
+            std::fclose(f);
+            return c;
+        }
+    }
+    return "fixtures/studio_inspector_v9.svg";
+}
+
 // ============================================================================
 // Exp 1: Streaming SVG Parse & Hot-Reload Compilation Latency
 // ============================================================================
@@ -2579,7 +2599,8 @@ static std::string bench_exp1_parse(BloomSvgBlueprint &bp) {
         std::string svg;
         int iters;
     };
-    const char *studio_path = "/path/to/user/Documents/BLOOM/research/probes/fixtures/studio_inspector_v9.svg";
+    std::string studio_path_str = resolve_studio_svg_path();
+    const char *studio_path = studio_path_str.c_str();
     std::string studio_svg = read_text_file(studio_path);
     if (studio_svg.empty()) {
         fprintf(stderr, "FAILED to read %s\n", studio_path);
@@ -3017,7 +3038,7 @@ static std::string bench_exp5_gpu_4k(Ctx &ctx,
     dtd.depthCompareFunction = MTLCompareFunctionLessEqual; dtd.depthWriteEnabled = NO;
     id<MTLDepthStencilState> ds_test = [ctx.dev newDepthStencilStateWithDescriptor:dtd];
 
-    std::string studio_svg = read_text_file("/path/to/user/Documents/BLOOM/research/probes/fixtures/studio_inspector_v9.svg");
+    std::string studio_svg = read_text_file(resolve_studio_svg_path().c_str());
     std::string ide_svg = make_synthetic_svg(500, true);
 
     auto run_v9_compute = [&](uint32_t n_widgets, const char *label, double &med_ms, double &p95_ms, uint32_t &chk) {
