@@ -27,15 +27,18 @@ BIN_STREAM_TEST = $(BUILD_DIR)/test_bloom_stream_gpu
 BIN_V3_TEST = $(BUILD_DIR)/test_bloom_v3
 BIN_DEMO = $(BUILD_DIR)/bloom_studio_demo
 BIN_DEEP_SEA = $(BUILD_DIR)/bloom_deep_sea_demo
+BIN_CLI = $(BUILD_DIR)/bloom
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 
-.PHONY: all lib test test-core gate-ci gate-conformance gate-lean demo demo-deep-sea clean
+.PHONY: all lib cli test test-core gate-ci gate-conformance gate-lean demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
+all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
+
+cli: $(BIN_CLI)
 
 $(EMBED_HDR): tools/embed_shaders.py shaders/*.metal Makefile
 	@mkdir -p $(BUILD_DIR)
@@ -133,6 +136,10 @@ $(BIN_DEEP_SEA): examples/bloom_deep_sea_demo.mm $(LIB_BLOOM) Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) examples/bloom_deep_sea_demo.mm $(LIB_BLOOM) $(FRAMEWORKS) -o $@
 
+$(BIN_CLI): tools/bloom_cli.c include/bloom.h $(LIB_BLOOM) Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tools/bloom_cli.c $(LIB_BLOOM) $(FRAMEWORKS) -lm -lc++ -o $@
+
 test-core: $(BIN_CORE_TEST)
 	@mkdir -p $(BUILD_DIR)
 	python3 tools/bloom_import.py emit-sample-glb $(BUILD_DIR)/sample_mesh.glb
@@ -163,6 +170,10 @@ test: all
 	$(BIN_VRS_TEST)
 	$(BIN_STREAM_TEST)
 	$(BIN_V3_TEST)
+	$(BIN_CLI) --help >/dev/null
+	$(BIN_CLI) info >/dev/null
+	$(BIN_CLI) status >/dev/null
+	$(BIN_CLI) selftest
 
 gate-ci: test
 	@echo "=== Gate 1: Zero Coupling Audit (Zero FLOW/INFO/SDL/ge_host_if) ==="
