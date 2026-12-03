@@ -31,8 +31,9 @@ BIN_CLI = $(BUILD_DIR)/bloom
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
+BIN_A2UI_SWAP = $(BUILD_DIR)/a2ui_bloom_swap
 
-.PHONY: all lib cli test test-core gate-ci gate-conformance gate-lean demo demo-deep-sea clean
+.PHONY: all lib cli test test-core gate-ci gate-conformance a2ui-swap gate-lean demo demo-deep-sea clean
 
 all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
@@ -185,6 +186,14 @@ gate-ci: test
 	test -s $(BUILD_DIR)/studio_demo.ppm
 	@echo "ALL MILESTONE-1 & MILESTONE-2 CI GATES PASSED!"
 
+$(BIN_A2UI_SWAP): conformance/a2ui_bloom_swap.mm include/bloom.h $(LIB_BLOOM) Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) -std=c++20 -ObjC++ -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude conformance/a2ui_bloom_swap.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $@
+
+a2ui-swap: $(BIN_A2UI_SWAP)
+	@mkdir -p $(BUILD_DIR)/conformance_deps/renders
+	$(BIN_A2UI_SWAP) --headless --jsonl conformance/a2ui_sample.jsonl --ppm $(BUILD_DIR)/conformance_deps/renders/a2ui_bloom_swap.ppm
+
 gate-conformance: $(LIB_BLOOM)
 	@echo "=== External Conformance: Fetching Khronos glTF + Clay + Peanut-GB into $(BUILD_DIR)/conformance_deps ==="
 	python3 conformance/fetch_conformance.py --import-bobc
@@ -192,9 +201,11 @@ gate-conformance: $(LIB_BLOOM)
 	$(CXX) $(CXXFLAGS) conformance/test_khronos_gltf.mm $(LIB_BLOOM) $(FRAMEWORKS) -framework ImageIO -lm -o $(BIN_KH_TEST)
 	$(CXX) -std=c++20 -ObjC++ -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude conformance/clay_bloom_swap.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $(BIN_CLAY_SWAP)
 	$(CXX) -std=c++20 -ObjC++ -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude conformance/peanut_gb_bloom_swap.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $(BIN_PEANUT_SWAP)
+	$(CXX) -std=c++20 -ObjC++ -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude conformance/a2ui_bloom_swap.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $(BIN_A2UI_SWAP)
 	$(BIN_KH_TEST) --out-dir $(BUILD_DIR)/conformance_deps/renders
 	$(BIN_CLAY_SWAP) --headless --ppm $(BUILD_DIR)/conformance_deps/renders/clay_bloom_swap.ppm
 	$(BIN_PEANUT_SWAP) --headless --rom $(BUILD_DIR)/conformance_deps/dmg-acid2.gb --ppm $(BUILD_DIR)/conformance_deps/renders/peanut_gb_dmg_acid2.ppm
+	$(BIN_A2UI_SWAP) --headless --jsonl conformance/a2ui_sample.jsonl --ppm $(BUILD_DIR)/conformance_deps/renders/a2ui_bloom_swap.ppm
 	@echo "ALL EXTERNAL CONFORMANCE & OSS SWAP GATES PASSED!"
 
 $(LEAN_MOD): lean/BloomInvariants.lean Makefile
