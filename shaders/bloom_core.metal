@@ -1,75 +1,16 @@
 #include <metal_stdlib>
 using namespace metal;
 
-struct BloomVtx12 {
-    ushort px, py, pz;
-    char oct_x, oct_y;
-    uchar u, v, joint_id, mat_id;
-};
-
-struct BloomMeshletHeader32 {
-    uint vtx_offset, idx_offset;
-    ushort vtx_cnt, tri_cnt, obj_id, flags;
-    half bs_x, bs_y, bs_z, bs_r;
-    char cone_x, cone_y, cone_z, cone_c;
-    uint aabb_scale_tag;
-};
-
-struct BloomObjectState48 {
-    float px, py, pz;
-    half qx, qy, qz, qw;
-    half sx, sy, sz, dof0, dof1, dof2;
-    uint rgba8_mat;
-    half cp0, cp1, cp2, cp3;
-    uint flags;
-};
-
-struct BloomAnalyticPrim32 {
-    float cx, cy, cz, radius;
-    half ax, ay, az, half_len;
-    uint rgba8, prim_kind_flags;
-};
-
-struct BloomQuadHot {
-    ushort b0, b1, b2, b3;
-    uint rgba8_fill, rgba8_border;
-    uchar r0, r1, r2, r3;
-    uchar bw0, bw1, bw2, bw3;
-    ushort clip_id, style_id;
-    uint z_flags;
-};
-
-struct BloomShadowHot {
-    ushort b0, b1, b2, b3;
-    half sp0, sp1, sp2, sp3;
-    half br0, br1, br2, br3;
-    uint rgba8;
-    ushort clip_id, z_flags;
-};
-
-struct BloomGlyphInst {
-    ushort d0, d1, d2, d3, u0, u1, u2, u3;
-    uint rgba8;
-    ushort clip_id, z_flags;
-};
-
+struct BloomVtx12 { ushort px, py, pz; char oct_x, oct_y; uchar u, v, joint_id, mat_id; };
+struct BloomMeshletHeader32 { uint vtx_offset, idx_offset; ushort vtx_cnt, tri_cnt, obj_id, flags; half bs_x, bs_y, bs_z, bs_r; char cone_x, cone_y, cone_z, cone_c; uint aabb_scale_tag; };
+struct BloomObjectState48 { float px, py, pz; half qx, qy, qz, qw, sx, sy, sz, dof0, dof1, dof2; uint rgba8_mat; half cp0, cp1, cp2, cp3; uint flags; };
+struct BloomAnalyticPrim32 { float cx, cy, cz, radius; half ax, ay, az, half_len; uint rgba8, prim_kind_flags; };
+struct BloomQuadHot { ushort b0, b1, b2, b3; uint rgba8_fill, rgba8_border; uchar r0, r1, r2, r3, bw0, bw1, bw2, bw3; ushort clip_id, style_id; uint z_flags; };
+struct BloomShadowHot { ushort b0, b1, b2, b3; half sp0, sp1, sp2, sp3, br0, br1, br2, br3; uint rgba8; ushort clip_id, z_flags; };
+struct BloomGlyphInst { ushort d0, d1, d2, d3, u0, u1, u2, u3; uint rgba8; ushort clip_id, z_flags; };
 struct BloomClipRect { float4 rect; };
-
-struct BloomFrameUniforms {
-    float vp_w, vp_h, focal, frustum_half_tan;
-    packed_float3 cam_pos; float near_z;
-    packed_float3 cam_right; float far_z;
-    packed_float3 cam_up; uint total_meshlets;
-    packed_float3 cam_fwd; uint prim_count;
-};
-
-struct DrawIndexedIndirectArgs {
-    uint indexCount;
-    atomic_uint instanceCount;
-    uint indexStart;
-    int baseVertex;
-    uint baseInstance;
-};
+struct BloomFrameUniforms { float vp_w, vp_h, focal, frustum_half_tan; packed_float3 cam_pos; float near_z; packed_float3 cam_right; float far_z; packed_float3 cam_up; uint total_meshlets; packed_float3 cam_fwd; uint prim_count; };
+struct DrawIndexedIndirectArgs { uint indexCount; atomic_uint instanceCount; uint indexStart; int baseVertex; uint baseInstance; };
 
 static_assert(sizeof(BloomVtx12) == 12, "MSL BloomVtx12");
 static_assert(sizeof(BloomMeshletHeader32) == 32, "MSL BloomMeshletHeader32");
@@ -159,29 +100,12 @@ kernel void k_cull_meshlets(device const BloomMeshletHeader32 *hdrs [[buffer(0)]
     if (keep) surviving_ids[base_slot + lane_off] = gid;
 }
 
-struct ObjFragIn {
-    float4 pos [[position]];
-    half3 nrm;
-    half4 col;
-};
+struct ObjFragIn { float4 pos [[position]]; half3 nrm; half4 col; };
+struct ObjCutOut { float4 pos [[position]]; float clip_d [[clip_distance]] [1]; half3 nrm; half4 col; };
 
-struct ObjCutOut {
-    float4 pos [[position]];
-    float clip_d [[clip_distance]] [1];
-    half3 nrm;
-    half4 col;
-};
-
-inline void eval_obj_vertex(uint vid, uint m_id,
-                            device const BloomMeshletHeader32 *hdrs,
-                            device const BloomVtx12 *verts,
-                            device const uchar *local_idx,
-                            device const BloomObjectState48 *states,
-                            constant BloomFrameUniforms &u,
-                            thread float3 &out_lp,
-                            thread float4 &out_pos,
-                            thread half3 &out_nrm,
-                            thread half4 &out_col) {
+inline void eval_obj_vertex(uint vid, uint m_id, device const BloomMeshletHeader32 *hdrs, device const BloomVtx12 *verts,
+                            device const uchar *local_idx, device const BloomObjectState48 *states, constant BloomFrameUniforms &u,
+                            thread float3 &out_lp, thread float4 &out_pos, thread half3 &out_nrm, thread half4 &out_col) {
     BloomMeshletHeader32 m = hdrs[m_id];
     if (vid >= uint(m.tri_cnt) * 3u) {
         out_lp = float3(0.0f);
@@ -271,28 +195,90 @@ fragment half4 f_tight_proxy_analytic(TightProxyIn in [[stage_in]],
     float3 rd = normalize(float3(u.cam_right) * (uv.x * (u.vp_w / u.vp_h) / u.focal) +
                           float3(u.cam_up) * (uv.y / u.focal) + float3(u.cam_fwd));
     float3 sp_c = float3(sp.cx, sp.cy, sp.cz);
-    float3 oc = ro - sp_c;
-    float b = dot(oc, rd);
-    float c = dot(oc, oc) - sp.radius * sp.radius;
-    float h = b * b - c;
-    if (h < 0.0f) return half4(0.0h);
-    float3 hp = ro + rd * (-b - sqrt(h));
-    half3 n = half3(normalize(hp - sp_c));
-    half3 col = unpack_unorm4x8_to_half(sp.rgba8).rgb;
-    half diff = clamp(dot(n, normalize(half3(0.4h, 0.7h, -0.5h))), 0.22h, 1.0h);
-    return half4(col * diff, 1.0h);
+
+    float t_hit = -1.0f;
+    float3 hp = float3(0.0f);
+    float3 n_geom = float3(0.0f, 1.0f, 0.0f);
+
+    if (sp.prim_kind_flags == 2u) {
+        // Closed-form exact ray-capsule intersection
+        float3 ax_raw = float3(float(sp.ax), float(sp.ay), float(sp.az));
+        float3 ax = (length(ax_raw) > 1e-4f) ? normalize(ax_raw) : float3(0.0f, 1.0f, 0.0f);
+        float3 pa = sp_c - ax * max(float(sp.half_len), 0.0f), pb = sp_c + ax * max(float(sp.half_len), 0.0f);
+        float r2 = sp.radius * sp.radius;
+        float3 ba = pb - pa, oa = ro - pa;
+        float baba = dot(ba, ba), bard = dot(ba, rd), baoa = dot(ba, oa), rdoa = dot(rd, oa), oaoa = dot(oa, oa);
+        float a = baba - bard * bard, b = baba * rdoa - baoa * bard, c = baba * oaoa - baoa * baoa - r2 * baba;
+        float h = b * b - a * c;
+        if (h >= 0.0f && abs(a) > 1e-6f) {
+            float t = (-b - sqrt(h)) / a, y = baoa + t * bard;
+            if (y > 0.0f && y < baba) {
+                t_hit = t;
+            } else {
+                float3 oc = (y <= 0.0f) ? oa : (ro - pb);
+                float cb = dot(rd, oc), cc = dot(oc, oc) - r2, ch = cb * cb - cc;
+                if (ch > 0.0f) t_hit = -cb - sqrt(ch);
+            }
+        }
+        if (t_hit <= 0.05f) discard_fragment();
+        hp = ro + rd * t_hit;
+        float3 pa_hp = hp - pa;
+        n_geom = normalize(pa_hp - ba * clamp(dot(pa_hp, ba) / max(baba, 1e-6f), 0.0f, 1.0f));
+    } else {
+        float3 oc = ro - sp_c;
+        float b = dot(oc, rd), c = dot(oc, oc) - sp.radius * sp.radius, h = b * b - c;
+        if (h < 0.0f) discard_fragment();
+        t_hit = -b - sqrt(h);
+        if (t_hit <= 0.05f) discard_fragment();
+        hp = ro + rd * t_hit;
+        n_geom = normalize(hp - sp_c);
+    }
+
+    // Procedural triplanar micro-surface grain + subtle normal ripple (zero extra geometry)
+    float grain_a = sin(hp.x * 13.7f + cos(hp.z * 11.3f)) * cos(hp.y * 17.1f + sin(hp.x * 9.7f));
+    float grain_b = cos(hp.z * 29.3f - sin(hp.y * 23.9f)) * sin(hp.x * 31.1f);
+    float3 n_pert = normalize(n_geom + float3(grain_a, grain_b, grain_a - grain_b) * 0.055f);
+
+    float3 col = float3(unpack_unorm4x8_to_half(sp.rgba8).rgb);
+    col *= (1.0f + 0.065f * grain_a + 0.035f * grain_b);
+
+    // Dual-tone cyberpunk key + magenta counter-rim + Blinn-Phong specular + Fresnel
+    float3 V = -rd;
+    float3 L0 = normalize(float3(0.35f, 0.78f, -0.52f));
+    float3 L1 = normalize(float3(-0.65f, 0.25f, 0.72f));
+    float3 H0 = normalize(L0 + V);
+
+    float diff0 = clamp(dot(n_pert, L0), 0.16f, 1.0f);
+    float diff1 = max(dot(n_pert, L1), 0.0f) * 0.34f;
+    float spec = pow(max(dot(n_pert, H0), 0.0f), 28.0f) * 0.36f;
+    float fres = pow(1.0f - max(dot(n_pert, V), 0.0f), 3.0f) * 0.42f;
+
+    float max_ch = max(col.r, max(col.g, col.b));
+    float min_ch = min(col.r, min(col.g, col.b));
+    float emissive_boost = (max_ch > 0.88f && min_ch < 0.35f) ? 1.85f : 1.0f;
+
+    float3 lit = col * (diff0 * emissive_boost)
+               + float3(col.r * 0.65f + 0.25f, col.g * 0.55f + 0.20f, col.b * 0.85f + 0.40f) * diff1
+               + float3(0.75f, 0.90f, 1.0f) * spec
+               + (col * 0.65f + float3(0.10f, 0.38f, 0.55f)) * fres;
+
+    // Exponential atmospheric depth fog into deep nocturnal cyan-indigo
+    float fog_f = clamp(1.0f - exp(-t_hit * 0.062f), 0.0f, 0.72f);
+    float3 fog_col = float3(0.035f, 0.055f, 0.095f);
+    float3 out_col = mix(lit, fog_col, fog_f);
+    return half4(half3(out_col), 1.0h);
 }
 
 struct HudOpaqueIn { float4 pos [[position]]; half4 fill [[flat]]; };
 struct HudRefetchIn { float4 pos [[position]]; uint idx [[flat]]; };
+inline float4 unpack_quad_rect(ushort b0, ushort b1, ushort b2, ushort b3) { return float4(float(b0), float(b1), float(b2), float(b3)) * 0.25f; }
 
 vertex HudOpaqueIn v_hud_opaque(uint vid [[vertex_id]], uint iid [[instance_id]],
                                 device const BloomQuadHot *quads [[buffer(0)]],
                                 device const BloomClipRect *clips [[buffer(1)]],
                                 constant BloomFrameUniforms &u [[buffer(2)]]) {
-    BloomQuadHot q = quads[iid];
-    BloomClipRect c = clips[q.clip_id];
-    float4 b = float4(float(q.b0), float(q.b1), float(q.b2), float(q.b3)) * 0.25f;
+    BloomQuadHot q = quads[iid]; BloomClipRect c = clips[q.clip_id];
+    float4 b = unpack_quad_rect(q.b0, q.b1, q.b2, q.b3);
     float2 p0 = max(b.xy, c.rect.xy), p1 = min(b.xy + b.zw, c.rect.xy + c.rect.zw);
     if (p1.x <= p0.x || p1.y <= p0.y) return HudOpaqueIn{float4(0.0f, 0.0f, -2.0f, 1.0f), half4(0)};
     float2 px = mix(p0, p1, float2(float(vid & 1u), float((vid >> 1u) & 1u)));
@@ -305,9 +291,8 @@ vertex HudRefetchIn v_hud_alpha(uint vid [[vertex_id]], uint iid [[instance_id]]
                                 device const BloomQuadHot *quads [[buffer(0)]],
                                 device const BloomClipRect *clips [[buffer(1)]],
                                 constant BloomFrameUniforms &u [[buffer(2)]]) {
-    BloomQuadHot q = quads[iid];
-    BloomClipRect c = clips[q.clip_id];
-    float4 b = float4(float(q.b0), float(q.b1), float(q.b2), float(q.b3)) * 0.25f;
+    BloomQuadHot q = quads[iid]; BloomClipRect c = clips[q.clip_id];
+    float4 b = unpack_quad_rect(q.b0, q.b1, q.b2, q.b3);
     float2 p0 = max(b.xy, c.rect.xy), p1 = min(b.xy + b.zw, c.rect.xy + c.rect.zw);
     if (p1.x <= p0.x || p1.y <= p0.y) return HudRefetchIn{float4(0.0f, 0.0f, -2.0f, 1.0f), iid};
     float2 px = mix(p0, p1, float2(float(vid & 1u), float((vid >> 1u) & 1u)));
@@ -316,7 +301,7 @@ vertex HudRefetchIn v_hud_alpha(uint vid [[vertex_id]], uint iid [[instance_id]]
 }
 fragment half4 f_hud_alpha(HudRefetchIn in [[stage_in]], device const BloomQuadHot *quads [[buffer(0)]]) {
     BloomQuadHot q = quads[in.idx];
-    half4 b = half4(half(q.b0), half(q.b1), half(q.b2), half(q.b3)) * 0.25h;
+    half4 b = half4(unpack_quad_rect(q.b0, q.b1, q.b2, q.b3));
     half2 hs = b.zw * 0.5h, c2p = (half2(in.pos.xy) - b.xy) - hs;
     half4 rr = half4(half(q.r0), half(q.r1), half(q.r2), half(q.r3)) * 0.25h;
     half4 bb = half4(half(q.bw0), half(q.bw1), half(q.bw2), half(q.bw3)) * 0.25h;
@@ -333,9 +318,8 @@ vertex HudRefetchIn v_hud_shadow(uint vid [[vertex_id]], uint iid [[instance_id]
                                  device const BloomShadowHot *shadows [[buffer(0)]],
                                  device const BloomClipRect *clips [[buffer(1)]],
                                  constant BloomFrameUniforms &u [[buffer(2)]]) {
-    BloomShadowHot sh = shadows[iid];
-    BloomClipRect c = clips[sh.clip_id];
-    float4 b = float4(float(sh.b0), float(sh.b1), float(sh.b2), float(sh.b3)) * 0.25f;
+    BloomShadowHot sh = shadows[iid]; BloomClipRect c = clips[sh.clip_id];
+    float4 b = unpack_quad_rect(sh.b0, sh.b1, sh.b2, sh.b3);
     float2 p0 = max(b.xy, c.rect.xy), p1 = min(b.xy + b.zw, c.rect.xy + c.rect.zw);
     if (p1.x <= p0.x || p1.y <= p0.y) return HudRefetchIn{float4(0.0f, 0.0f, -2.0f, 1.0f), iid};
     float2 px = mix(p0, p1, float2(float(vid & 1u), float((vid >> 1u) & 1u)));
@@ -344,7 +328,7 @@ vertex HudRefetchIn v_hud_shadow(uint vid [[vertex_id]], uint iid [[instance_id]
 }
 fragment half4 f_hud_shadow(HudRefetchIn in [[stage_in]], device const BloomShadowHot *shadows [[buffer(0)]]) {
     BloomShadowHot sh = shadows[in.idx];
-    half4 b = half4(half(sh.b0), half(sh.b1), half(sh.b2), half(sh.b3)) * 0.25h;
+    half4 b = half4(unpack_quad_rect(sh.b0, sh.b1, sh.b2, sh.b3));
     half2 c2p = half2(in.pos.xy) - (b.xy + b.zw * 0.5h);
     half r1 = sh.br0, ex = sh.br1, sc = sh.br2;
     half2 p0 = abs(c2p) - (half2(sh.sp0, sh.sp1) - r1), p1 = max(p0, 0.0h);
@@ -359,19 +343,17 @@ vertex HudRefetchIn v_hud_glyph(uint vid [[vertex_id]], uint iid [[instance_id]]
                                 device const BloomGlyphInst *glyphs [[buffer(0)]],
                                 device const BloomClipRect *clips [[buffer(1)]],
                                 constant BloomFrameUniforms &u [[buffer(2)]]) {
-    BloomGlyphInst g = glyphs[iid];
-    BloomClipRect c = clips[g.clip_id];
-    float4 b = float4(float(g.d0), float(g.d1), float(g.d2), float(g.d3)) * 0.25f;
+    BloomGlyphInst g = glyphs[iid]; BloomClipRect c = clips[g.clip_id];
+    float4 b = unpack_quad_rect(g.d0, g.d1, g.d2, g.d3);
     float2 p0 = max(b.xy, c.rect.xy), p1 = min(b.xy + b.zw, c.rect.xy + c.rect.zw);
     if (p1.x <= p0.x || p1.y <= p0.y) return HudRefetchIn{float4(0.0f, 0.0f, -2.0f, 1.0f), iid};
     float2 px = mix(p0, p1, float2(float(vid & 1u), float((vid >> 1u) & 1u)));
     float z = 0.14f - clamp(float(g.z_flags) * 1e-5f, 0.0f, 0.12f);
     return HudRefetchIn{float4(to_ndc_2d(px, u), z, 1.0f), iid};
 }
-fragment half4 f_hud_glyph(HudRefetchIn in [[stage_in]], device const BloomGlyphInst *glyphs [[buffer(0)]],
-                           texture2d<half> atlas [[texture(0)]]) {
+fragment half4 f_hud_glyph(HudRefetchIn in [[stage_in]], device const BloomGlyphInst *glyphs [[buffer(0)]], texture2d<half> atlas [[texture(0)]]) {
     BloomGlyphInst g = glyphs[in.idx];
-    float4 b = float4(float(g.d0), float(g.d1), float(g.d2), float(g.d3)) * 0.25f;
+    float4 b = unpack_quad_rect(g.d0, g.d1, g.d2, g.d3);
     float2 luv = (in.pos.xy - b.xy) / max(b.zw, float2(1e-4f));
     float4 uvr = float4(float(g.u0), float(g.u1), float(g.u2), float(g.u3)) * (1.0f / 65535.0f);
     constexpr sampler smp(mag_filter::linear, min_filter::linear);
@@ -379,17 +361,11 @@ fragment half4 f_hud_glyph(HudRefetchIn in [[stage_in]], device const BloomGlyph
     col.a *= atlas.sample(smp, uvr.xy + luv * uvr.zw).r;
     return col;
 }
-
-kernel void k_tex_checksum(texture2d<half, access::read> tex [[texture(0)]],
-                           device atomic_uint *out_acc [[buffer(0)]],
-                           uint2 gid [[thread_position_in_grid]]) {
-    uint w = tex.get_width(), h = tex.get_height();
-    uint x = gid.x * 8u, y = gid.y * 8u, q = 0u;
+kernel void k_tex_checksum(texture2d<half, access::read> tex [[texture(0)]], device atomic_uint *out_acc [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+    uint w = tex.get_width(), h = tex.get_height(), x = gid.x * 8u, y = gid.y * 8u, q = 0u;
     if (x < w && y < h) {
         half4 p = tex.read(uint2(x, y));
-        q = uint(clamp(p.r * 255.0h, 0.0h, 255.0h)) +
-            (uint(clamp(p.g * 255.0h, 0.0h, 255.0h)) << 8u) +
-            (uint(clamp(p.b * 255.0h, 0.0h, 255.0h)) << 16u);
+        q = uint(clamp(p.r * 255.0h, 0.0h, 255.0h)) + (uint(clamp(p.g * 255.0h, 0.0h, 255.0h)) << 8u) + (uint(clamp(p.b * 255.0h, 0.0h, 255.0h)) << 16u);
     }
     uint s = simd_sum(q);
     if (simd_is_first() && s != 0u) atomic_fetch_add_explicit(out_acc, s, memory_order_relaxed);
