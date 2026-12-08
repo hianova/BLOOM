@@ -1,0 +1,498 @@
+{
+  "track": "Track B: Debiased Real Audio (16kHz mono, 16.384s, 80Hz-6kHz bandpass, -18 LUFS)",
+  "masterwork_audio": 20,
+  "field_audio": 20,
+  "mech_synth_audio": 10,
+  "items": [
+    {
+      "id": "aud_mw_01",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "raucheisen-edition-24-beethoven",
+      "title": "Raucheisen-Edition CD 24 - Beethoven",
+      "url": "https://archive.org/download/raucheisen-edition-24-beethoven/01%20-%20Hanns-Heinz%20Nissen%20%28Bariton%29%20-%20Trinklied%20%284.12.1944%29%20-%20Raucheisen-Edition%2024%20-%20Beethoven.mp3",
+      "orig_duration_sec": 117.0,
+      "pcm_path": "build/corpus/pcm16/aud_mw_01.pcm16"
+    },
+    {
+      "id": "aud_mw_02",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "heinrich-rehkemper-wolfgang-amadeus-mozart-la-nozze-di-figaro-dort-vergiess-leis",
+      "title": "Heinrich Rehkemper, Wolfgang Amadeus Mozart, La Nozze Di Figaro, Dort Vergieß Leises Fleh'n, Gramophone 24914",
+      "url": "https://archive.org/download/heinrich-rehkemper-wolfgang-amadeus-mozart-la-nozze-di-figaro-dort-vergiess-leis/HeinrichRehkemper%2CWolfgangAmadeusMozart%2CLaNozzeDiFigaro%2CDortVergie%C3%9FLeisesFleh%27n%2CGramophone24914.mp3",
+      "orig_duration_sec": 237.71,
+      "pcm_path": "build/corpus/pcm16/aud_mw_02.pcm16"
+    },
+    {
+      "id": "aud_mw_03",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "alice-raveau-ludwig-van-beethoven-priere-puissance-de-dieu-pathe-x-93097-enregistrement-en-1931",
+      "title": "Alice Raveau Ludwig Van Beethoven Priere + Puissance De Dieu Pathé X 93097 Enregistré En 1931",
+      "url": "https://archive.org/download/alice-raveau-ludwig-van-beethoven-priere-puissance-de-dieu-pathe-x-93097-enregistrement-en-1931/Alice%20Raveau%20-%20Ludwig%20van%20Beethoven%20-%20Priere%20%2B%20Puissance%20de%20Dieu%20%20-%20Path%C3%A9%20X%2093097%20%20enregistr%C3%A9%20en%201931.mp3",
+      "orig_duration_sec": 193.28,
+      "pcm_path": "build/corpus/pcm16/aud_mw_03.pcm16"
+    },
+    {
+      "id": "aud_mw_04",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "dx-1056-mozart-k-546-heward",
+      "title": "Mozart Adagio and Fugue KV 546 (Heward, 1941)",
+      "url": "https://archive.org/download/dx-1056-mozart-k-546-heward/DX1056-MozartK546-Heward.mp3",
+      "orig_duration_sec": 438.02,
+      "pcm_path": "build/corpus/pcm16/aud_mw_04.pcm16"
+    },
+    {
+      "id": "aud_mw_05",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "dx-362-chopin-nocturne-in-e-flat",
+      "title": "Chopin Nocturne In E Flat & Liszt Liebestraum (Squire Celeste Octet, 1932)",
+      "url": "https://archive.org/download/dx-362-chopin-nocturne-in-e-flat/DX362%20Chopin%20Nocturne%20in%20E-Flat.mp3",
+      "orig_duration_sec": 260.97,
+      "pcm_path": "build/corpus/pcm16/aud_mw_05.pcm16"
+    },
+    {
+      "id": "aud_mw_06",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "mm-586-mozart-quintet-k-515-i",
+      "title": "Mozart Quintet in C KV 515 (Budapest Quartet & Katims, 1945)",
+      "url": "https://archive.org/download/mm-586-mozart-quintet-k-515-i/MM586%20Mozart%20Quintet%20K515%20%28i%29.mp3",
+      "orig_duration_sec": 563.67,
+      "pcm_path": "build/corpus/pcm16/aud_mw_06.pcm16"
+    },
+    {
+      "id": "aud_mw_07",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "VasaPrihoda-LaMarcheTurque-Mozart",
+      "title": "vasa prihoda - la marche turque - mozart",
+      "url": "https://archive.org/download/VasaPrihoda-LaMarcheTurque-Mozart/VasaPrihoda-MarcheTurqueMozart-PublicDomain.mp3",
+      "orig_duration_sec": 110.39,
+      "pcm_path": "build/corpus/pcm16/aud_mw_07.pcm16"
+    },
+    {
+      "id": "aud_mw_08",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "BEETHOVENSymphonyNo.3-Pfitzner-NEWTRANSFER",
+      "title": "BEETHOVEN: Symphony No. 3",
+      "url": "https://archive.org/download/BEETHOVENSymphonyNo.3-Pfitzner-NEWTRANSFER/01.I.AllegroConBrio.ogg",
+      "orig_duration_sec": 908.38,
+      "pcm_path": "build/corpus/pcm16/aud_mw_08.pcm16"
+    },
+    {
+      "id": "aud_mw_09",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "BeethovenFrElise-Schnabel",
+      "title": "BEETHOVEN: Für Elise",
+      "url": "https://archive.org/download/BeethovenFrElise-Schnabel/Beethoven-FrEliseWoo59.mp3",
+      "orig_duration_sec": 179.38,
+      "pcm_path": "build/corpus/pcm16/aud_mw_09.pcm16"
+    },
+    {
+      "id": "aud_mw_10",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "BeethovenPianoSonata13",
+      "title": "Beethoven: Piano Sonata # 13",
+      "url": "https://archive.org/download/BeethovenPianoSonata13/BeethovenPianoSonata13.ogg",
+      "orig_duration_sec": 913.03,
+      "pcm_path": "build/corpus/pcm16/aud_mw_10.pcm16"
+    },
+    {
+      "id": "aud_mw_11",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "BeethovenPianoSonataNo.10",
+      "title": "Beethoven: Piano Sonata No. 10",
+      "url": "https://archive.org/download/BeethovenPianoSonataNo.10/BeethovenSonata10.ogg",
+      "orig_duration_sec": 983.38,
+      "pcm_path": "build/corpus/pcm16/aud_mw_11.pcm16"
+    },
+    {
+      "id": "aud_mw_12",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "BeethovenPianoSonataNo.28",
+      "title": "Beethoven: Piano Sonata No. 28",
+      "url": "https://archive.org/download/BeethovenPianoSonataNo.28/BeethovenPianoSonata28.ogg",
+      "orig_duration_sec": 1159.41,
+      "pcm_path": "build/corpus/pcm16/aud_mw_12.pcm16"
+    },
+    {
+      "id": "aud_mw_13",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "BeethovenPianoSonataNo.31",
+      "title": "Beethoven: Piano Sonata No. 31",
+      "url": "https://archive.org/download/BeethovenPianoSonataNo.31/BeethovenSonata31.ogg",
+      "orig_duration_sec": 1115.46,
+      "pcm_path": "build/corpus/pcm16/aud_mw_13.pcm16"
+    },
+    {
+      "id": "aud_mw_14",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "BeethovenTripleConcerto",
+      "title": "BEETHOVEN: Triple Concerto",
+      "url": "https://archive.org/download/BeethovenTripleConcerto/02.Ii.Largo.mp3",
+      "orig_duration_sec": 308.38,
+      "pcm_path": "build/corpus/pcm16/aud_mw_14.pcm16"
+    },
+    {
+      "id": "aud_mw_15",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "CHOPINSonataInB-flatMinor-NEWTRANSFER",
+      "title": "CHOPIN: Sonata in B-flat Minor",
+      "url": "https://archive.org/download/CHOPINSonataInB-flatMinor-NEWTRANSFER/01.I.Grave.mp3",
+      "orig_duration_sec": 353.59,
+      "pcm_path": "build/corpus/pcm16/aud_mw_15.pcm16"
+    },
+    {
+      "id": "aud_mw_16",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "charles-panzera-franz-schubert-le-sosie-gramophone-w-760",
+      "title": "Charles Panzera, Franz Schubert, Le Sosie, Gramophone W 760",
+      "url": "https://archive.org/download/charles-panzera-franz-schubert-le-sosie-gramophone-w-760/CharlesPanzera%2CFranzSchubert%2CLeSosie%2CGramophoneW760.mp3",
+      "orig_duration_sec": 253.83,
+      "pcm_path": "build/corpus/pcm16/aud_mw_16.pcm16"
+    },
+    {
+      "id": "aud_mw_17",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "richard-tauber-franz-schubert-standchen-parlophone-ro-20499",
+      "title": "Richard Tauber, Franz Schubert, Ständchen, Parlophone RO 20499",
+      "url": "https://archive.org/download/richard-tauber-franz-schubert-standchen-parlophone-ro-20499/RichardTauber%2CFranzSchubert%2CSt%C3%A4ndchen%2CParlophoneRO20499.mp3",
+      "orig_duration_sec": 202.05,
+      "pcm_path": "build/corpus/pcm16/aud_mw_17.pcm16"
+    },
+    {
+      "id": "aud_mw_18",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "raucheisen-edition-32-Schubert",
+      "title": "Raucheisen-Edition CD 32 - Schubert Winterreise",
+      "url": "https://archive.org/download/raucheisen-edition-32-Schubert/01%20-%20Gute%20Nacht%20%2825.-25.9.1943%29%20-%20Hans%20Hotter%20%28Bariton%29%20-%20Raucheisen-Edition%2032%20-%20Schubert%20Winterreise.mp3",
+      "orig_duration_sec": 393.0,
+      "pcm_path": "build/corpus/pcm16/aud_mw_18.pcm16"
+    },
+    {
+      "id": "aud_mw_19",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "richard-schubert-richard-wagner-die-walkure-wintersturme-wichen-dem-wonnemond-grammophon-65643",
+      "title": "Richard Schubert, Richard Wagner, Die Walküre, Winterstürme Wichen Dem Wonnemond, Grammophon 65643",
+      "url": "https://archive.org/download/richard-schubert-richard-wagner-die-walkure-wintersturme-wichen-dem-wonnemond-grammophon-65643/RichardSchubert%2CRichardWagner%2CDieWalk%C3%BCre%2CWinterst%C3%BCrmeWichenDemWonnemond%2CGrammophon65643.mp3",
+      "orig_duration_sec": 187.39,
+      "pcm_path": "build/corpus/pcm16/aud_mw_19.pcm16"
+    },
+    {
+      "id": "aud_mw_20",
+      "group": "masterwork_audio",
+      "label": 1,
+      "identifier": "raucheisen-edition-33-schubert",
+      "title": "Raucheisen-Edition CD 33 - Schubert",
+      "url": "https://archive.org/download/raucheisen-edition-33-schubert/01%20-%20Liebesbotschaft%20%288.1.1943%29%20-%20Peter%20ANDERS%20-%20Tenor%20-%20Raucheisen%20Edition%2033%20%28Schubert%29.mp3",
+      "orig_duration_sec": 178.0,
+      "pcm_path": "build/corpus/pcm16/aud_mw_20.pcm16"
+    },
+    {
+      "id": "aud_field_01",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74245_86884",
+      "title": "W Springfield Ave, Urbana, IL USA - Streets on a holiday morning",
+      "url": "https://archive.org/download/aporee_74245_86884/soundmap202611072.mp3",
+      "orig_duration_sec": 224.06,
+      "pcm_path": "build/corpus/pcm16/aud_field_01.pcm16"
+    },
+    {
+      "id": "aud_field_02",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74259_86898",
+      "title": "E Adams St, Chicago, IL USA - Walking along the street",
+      "url": "https://archive.org/download/aporee_74259_86898/soundmap2026110813.mp3",
+      "orig_duration_sec": 218.06,
+      "pcm_path": "build/corpus/pcm16/aud_field_02.pcm16"
+    },
+    {
+      "id": "aud_field_03",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74185_86812",
+      "title": "二延平步道, Gongtian, Fanlu Township, Chiayi - Walking along the path",
+      "url": "https://archive.org/download/aporee_74185_86812/soundmap2026102932.mp3",
+      "orig_duration_sec": 104.06,
+      "pcm_path": "build/corpus/pcm16/aud_field_03.pcm16"
+    },
+    {
+      "id": "aud_field_04",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74222_86859",
+      "title": "Den Haag, South Holland, Netherlands - water - bridge",
+      "url": "https://archive.org/download/aporee_74222_86859/faltinspelniingkanal5nov.mp3",
+      "orig_duration_sec": 120.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_04.pcm16"
+    },
+    {
+      "id": "aud_field_05",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_43078_49106",
+      "title": "豐興真武宮,Dapi Township, Yunlin County - Square in the temple",
+      "url": "https://archive.org/download/aporee_43078_49106/soundmap2019030915.mp3",
+      "orig_duration_sec": 277.56,
+      "pcm_path": "build/corpus/pcm16/aud_field_05.pcm16"
+    },
+    {
+      "id": "aud_field_06",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_40705_46477",
+      "title": "東河鄉 Dulan Beach ,Dulan, Donghe Township - the waves",
+      "url": "https://archive.org/download/aporee_40705_46477/soundmap2018062429.mp3",
+      "orig_duration_sec": 175.06,
+      "pcm_path": "build/corpus/pcm16/aud_field_06.pcm16"
+    },
+    {
+      "id": "aud_field_07",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_64744_86906",
+      "title": "35 Chem. Paul Simond, 74400 Chamonix-Mont-Blanc, France - Téléphérique de la Flégère",
+      "url": "https://archive.org/download/aporee_64744_86906/Praztelepherik.mp3",
+      "orig_duration_sec": 210.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_07.pcm16"
+    },
+    {
+      "id": "aud_field_08",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74236_86874",
+      "title": "Chamonix-Mont-Blanc, Auvergne-Rhône-Alpes, France - Ambiance bucolique du matin.",
+      "url": "https://archive.org/download/aporee_74236_86874/Paradisbucolique2.mp3",
+      "orig_duration_sec": 388.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_08.pcm16"
+    },
+    {
+      "id": "aud_field_09",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74238_86876",
+      "title": "San Miguel de Tucumán, Tucumán, Argentina - ¿Mini-Bosque?",
+      "url": "https://archive.org/download/aporee_74238_86876/QuintaAgronmicaFAZyV.mp3",
+      "orig_duration_sec": 391.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_09.pcm16"
+    },
+    {
+      "id": "aud_field_10",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74261_86900",
+      "title": "S Wabash Ave, Chicago, IL USA - Walking along the street",
+      "url": "https://archive.org/download/aporee_74261_86900/soundmap2026110815.mp3",
+      "orig_duration_sec": 176.06,
+      "pcm_path": "build/corpus/pcm16/aud_field_10.pcm16"
+    },
+    {
+      "id": "aud_field_11",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_73963_86512",
+      "title": "Gdansk, Pomeranian Voivodeship, Poland - Active time at the Skatepark 100cznia",
+      "url": "https://archive.org/download/aporee_73963_86512/261016JohnGrzinichGdansk100czniaSkatepark.mp3",
+      "orig_duration_sec": 180.72,
+      "pcm_path": "build/corpus/pcm16/aud_field_11.pcm16"
+    },
+    {
+      "id": "aud_field_12",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_47635_54129",
+      "title": "龍鳳漁港公共停車場,Zhunan Township, Miaoli County - Late at night in Fish Harbor",
+      "url": "https://archive.org/download/aporee_47635_54129/soundmap202002171.mp3",
+      "orig_duration_sec": 156.05,
+      "pcm_path": "build/corpus/pcm16/aud_field_12.pcm16"
+    },
+    {
+      "id": "aud_field_13",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74131_86735",
+      "title": "Toulouse, Occitanie, France - sound of a door",
+      "url": "https://archive.org/download/aporee_74131_86735/20250720doorHelaHomeClaireSauvaget.mp3",
+      "orig_duration_sec": 89.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_13.pcm16"
+    },
+    {
+      "id": "aud_field_14",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74171_86785",
+      "title": "崎峰濕地, Linbian Township, Pingtung County - Wetland park",
+      "url": "https://archive.org/download/aporee_74171_86785/soundmap2026102912.mp3",
+      "orig_duration_sec": 272.06,
+      "pcm_path": "build/corpus/pcm16/aud_field_14.pcm16"
+    },
+    {
+      "id": "aud_field_15",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74141_86745",
+      "title": "Santa Pau, Catalunya, Spain - Fageda d'en Jordà",
+      "url": "https://archive.org/download/aporee_74141_86745/AMBForstFagedaNatureBirdsFlightDogOJRAAO.mp3",
+      "orig_duration_sec": 342.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_15.pcm16"
+    },
+    {
+      "id": "aud_field_16",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_23598_27437",
+      "title": "Canacona, Goa, India - Night Train Approaching from distance Canacona Goa India",
+      "url": "https://archive.org/download/aporee_23598_27437/20130430INDGOAJO01264712.mp3",
+      "orig_duration_sec": 213.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_16.pcm16"
+    },
+    {
+      "id": "aud_field_17",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74137_86741",
+      "title": "Paris, Île-de-France, France - Advertising of Galerie Lafayette, Paris",
+      "url": "https://archive.org/download/aporee_74137_86741/2025092914hParislafayetteClaireSauvaget.mp3",
+      "orig_duration_sec": 215.0,
+      "pcm_path": "build/corpus/pcm16/aud_field_17.pcm16"
+    },
+    {
+      "id": "aud_field_18",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74145_86749",
+      "title": "Villar-d'Arêne, Provence-Alpes-Côte d'Azur, France - Flags in the wind",
+      "url": "https://archive.org/download/aporee_74145_86749/Flagsinthewind.mp3",
+      "orig_duration_sec": 60.55,
+      "pcm_path": "build/corpus/pcm16/aud_field_18.pcm16"
+    },
+    {
+      "id": "aud_field_19",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_73809_86808",
+      "title": "月漫步道, Donggang Township, Pingtung County - At the base of the thicket",
+      "url": "https://archive.org/download/aporee_73809_86808/soundmap2026102928.mp3",
+      "orig_duration_sec": 288.05,
+      "pcm_path": "build/corpus/pcm16/aud_field_19.pcm16"
+    },
+    {
+      "id": "aud_field_20",
+      "group": "field_audio",
+      "label": 0,
+      "identifier": "aporee_74162_86771",
+      "title": "佐倉步道, Xiulin Township, Hualien County - Early morning at the start of a mountain trail",
+      "url": "https://archive.org/download/aporee_74162_86771/soundmap2026091834.mp3",
+      "orig_duration_sec": 288.05,
+      "pcm_path": "build/corpus/pcm16/aud_field_20.pcm16"
+    },
+    {
+      "id": "aud_mech_01",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (BWV-117a.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV117a/BWV-117a/BWV-117a.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_01.pcm16"
+    },
+    {
+      "id": "aud_mech_02",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (Sheep.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV208/Sheep/Sheep.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_02.pcm16"
+    },
+    {
+      "id": "aud_mech_03",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (bach_BWV_230_Lobet_den_Herrn_alle_Heiden.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV230/bach_BWV_230_Lobet_den_Herrn_alle_Heiden/bach_BWV_230_Lobet_den_Herrn_alle_Heiden.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_03.pcm16"
+    },
+    {
+      "id": "aud_mech_04",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (BachBMinorMass.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV232/BachBMinorMass/BachBMinorMass.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_04.pcm16"
+    },
+    {
+      "id": "aud_mech_05",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (Bach_BrichAn.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV248/Bach_BrichAn/Bach_BrichAn.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_05.pcm16"
+    },
+    {
+      "id": "aud_mech_06",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (bwv-259.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV259/bwv-259/bwv-259.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_06.pcm16"
+    },
+    {
+      "id": "aud_mech_07",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (bwv-264.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV264/bwv-264/bwv-264.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_07.pcm16"
+    },
+    {
+      "id": "aud_mech_08",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (bwv_269.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV269/bwv_269/bwv_269.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_08.pcm16"
+    },
+    {
+      "id": "aud_mech_09",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (Bach_ChristLag.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV277/Bach_ChristLag/Bach_ChristLag.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_09.pcm16"
+    },
+    {
+      "id": "aud_mech_10",
+      "group": "zeroshot_mech_synth",
+      "label": -1,
+      "title": "Mechanical Additive Synth (bwv347.mid)",
+      "url": "https://www.mutopiaproject.org/ftp/BachJS/BWV347/bwv347/bwv347.mid",
+      "orig_duration_sec": 18.0,
+      "pcm_path": "build/corpus/pcm16/aud_mech_10.pcm16"
+    }
+  ]
+}

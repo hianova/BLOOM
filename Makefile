@@ -1,9 +1,10 @@
-export PATH := $(HOME)/.elan/bin:/opt/homebrew/bin:/usr/local/bin:$(PATH)
+export PATH := $(HOME)/.elan/bin:$(HOME)/.local/bin:/opt/homebrew/bin:/usr/local/bin:$(PATH)
 
 CC ?= clang
 CXX ?= clang++
 LEAN_BIN ?= lean
 LEANCHECKER ?= leanchecker
+AUDITOR ?= $(shell command -v auditor || echo $(HOME)/.local/bin/auditor)
 
 CFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -Iinclude
 OBJCFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude
@@ -33,7 +34,7 @@ BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 BIN_A2UI_SWAP = $(BUILD_DIR)/a2ui_bloom_swap
 
-.PHONY: all lib cli test test-core gate-ci gate-conformance a2ui-swap gate-lean demo demo-deep-sea clean
+.PHONY: all lib cli test test-core gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
 
 all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
@@ -221,6 +222,15 @@ gate-lean: $(LEAN_MOD)
 		! printf '%s\n' "$$ax_out" | grep -Eq 'sorryAx|Lean\.ofReduceBool|Lean\.trustCompiler'
 	@echo "  [PASS] lean/BloomInvariants.lean verified with lean + leanchecker (0 sorryAx, 0 ofReduceBool, 0 native_decide)"
 
+design-verify:
+	$(MAKE) -C domains/design verify
+
+audit:
+	$(AUDITOR) scan -C . --bugs --strict
+
+verify: gate-ci gate-lean design-verify audit
+	@echo "BLOOM_VERIFY_ALL_PASS"
+
 demo: $(BIN_DEMO)
 	$(BIN_DEMO)
 
@@ -229,3 +239,4 @@ demo-deep-sea: $(BIN_DEEP_SEA)
 
 clean:
 	rm -rf $(BUILD_DIR)
+	$(MAKE) -C domains/design clean

@@ -15,13 +15,16 @@ Clean-slate Metal-First graphics and UI architecture built directly on Apple M1 
 | **M2 Packages** | [`include/bloom_ui_kit.h`](include/bloom_ui_kit.h), [`src/bloom_ui_kit.c`](src/bloom_ui_kit.c), [`include/bloom_gesture.h`](include/bloom_gesture.h), [`src/bloom_gesture.c`](src/bloom_gesture.c), [`include/bloom_camera.h`](include/bloom_camera.h), [`src/bloom_camera.c`](src/bloom_camera.c) | Track 2A Dark/Light `BloomTheme` tokens + 12 UI kit builders & zero-alloc Gesture/Keymap state machine (`Click/DoubleClick/LongPress/Drag/Pinch/Wheel/Action`); Track 2B Orbit/Fly/Follow/Trauma camera controller + screen raycast (`Sphere`/`AABB`) |
 | **SDK / Vision** | [`include/bloom_sdk.h`](include/bloom_sdk.h), [`src/bloom_sdk.c`](src/bloom_sdk.c), [`include/bloom_vision.h`](include/bloom_vision.h), [`src/bloom_vision_mac.mm`](src/bloom_vision_mac.mm), [`tests/test_bloom_sdk.mm`](tests/test_bloom_sdk.mm), [`tests/test_bloom_m2.mm`](tests/test_bloom_m2.mm) | Unified Embodied UI & 3D Grounding SDK (occlusion-aware snapshots, interior anchors, `BLOOM_UI_MODAL` trap, 3D/UI pixel pick, action dispatch, JSON export) + GPU TBDR `16x8` Analysis-by-Synthesis 6-DoF visual localization + Milestone 2 4K hardware CI suite |
 | **Tools** | [`tools/bloom_import.py`](tools/bloom_import.py) | Optional build-time compiler turning multi-node glTF 2.0 `.glb` (world TRS propagation, Morton-sorted meshlets, PBR base color) + `.svg` into `.bobc` / `.bobr` (`0` runtime XML/JSON tax) |
+| **Design Domains** | [`domains/design/`](domains/design/), [`domains/design/domains/art/`](domains/design/domains/art/), [`domains/design/domains/music/`](domains/design/domains/music/) | Pure-`Init` Lean 4 aesthetic & structural theory proofs (`Design.DesignTheory`, `Art.ArtTheory`, `Music.MusicTheory`: `28` theorems, `0 sorry / 0 axiom`), lightweight prototype checks ([`design_proto.py`](domains/design/prototypes/design_proto.py)), and `INFO × BLOOM` empirical studies |
 
 ---
 
 ## Build, 7-Gate Hardware CI & Demo
 
 ```sh
+make clean && make verify    # Builds libbloom.a, runs gate-ci, gate-lean, design-verify, and auditor strict scan
 make clean && make gate-ci   # Builds build/libbloom.a, runs M1/SDK/M2 4K CI, zero-coupling & shader checks
+make design-verify           # Verifies Design.DesignTheory, Art.ArtTheory, Music.MusicTheory & design_proto.py
 make lib                     # Emits self-contained build/libbloom.a with embedded Metal 3 shaders
 make demo                    # Opens native Retina Cocoa + Metal 3 Studio Demo
 ```
