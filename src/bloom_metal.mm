@@ -1288,7 +1288,15 @@ bool bloom_gpu_save_headless_ppm(BloomGpu *g, const char *ppm_path) {
     if (!fp) return false;
     fprintf(fp, "P6\n%u %u\n255\n", w, h);
     const uint8_t *bgra = static_cast<const uint8_t *>(rb.contents);
-    std::vector<uint8_t> rgb((size_t)w * 3u);
+    if (w == 0u || h == 0u || !bgra) {
+        fclose(fp);
+        return false;
+    }
+    uint8_t *rgb = static_cast<uint8_t *>(malloc(static_cast<size_t>(w) * 3u));
+    if (!rgb) {
+        fclose(fp);
+        return false;
+    }
     for (uint32_t y = 0u; y < h; ++y) {
         const uint8_t *row = bgra + (size_t)y * row_bytes;
         for (uint32_t x = 0u; x < w; ++x) {
@@ -1296,8 +1304,9 @@ bool bloom_gpu_save_headless_ppm(BloomGpu *g, const char *ppm_path) {
             rgb[x * 3u + 1u] = row[x * 4u + 1u];
             rgb[x * 3u + 2u] = row[x * 4u + 0u];
         }
-        fwrite(rgb.data(), 1u, rgb.size(), fp);
+        fwrite(rgb, 1u, static_cast<size_t>(w) * 3u, fp);
     }
+    free(rgb);
     fclose(fp);
     return true;
 }

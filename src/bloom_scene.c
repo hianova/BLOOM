@@ -405,17 +405,22 @@ uint16_t bloom_scene_add_template(BloomScene *s, const char *name, uint32_t mesh
     t->idx_bytes = idx_bytes;
     t->gpu_vtx_base = vbase;
     t->gpu_idx_base = ibase;
-    t->hdrs = (BloomMeshletHeader32 *)malloc((size_t)meshlet_cnt * sizeof(BloomMeshletHeader32));
-    t->verts = (BloomVtx12 *)malloc((size_t)t->vtx_cnt * sizeof(BloomVtx12));
-    t->local_idx = (uint8_t *)malloc(idx_bytes ? idx_bytes : 1u);
-    if (!t->hdrs || !t->verts || !t->local_idx) {
-        free(t->hdrs); free(t->verts); free(t->local_idx);
+    BloomMeshletHeader32 *mh = (BloomMeshletHeader32 *)malloc((size_t)meshlet_cnt * sizeof(BloomMeshletHeader32));
+    BloomVtx12 *mv = (BloomVtx12 *)malloc((size_t)t->vtx_cnt * sizeof(BloomVtx12));
+    uint8_t *mi = (uint8_t *)malloc(idx_bytes ? idx_bytes : 1u);
+    if (!mh || !mv || !mi) {
+        free(mh); free(mv); free(mi);
         s->tpl_cnt--;
         return UINT16_MAX;
     }
-    memcpy(t->hdrs, hdrs, (size_t)meshlet_cnt * sizeof(BloomMeshletHeader32));
-    memcpy(t->verts, verts, (size_t)t->vtx_cnt * sizeof(BloomVtx12));
-    memcpy(t->local_idx, local_idx, idx_bytes);
+    memcpy(mh, hdrs, (size_t)meshlet_cnt * sizeof(BloomMeshletHeader32));
+    memcpy(mv, verts, (size_t)t->vtx_cnt * sizeof(BloomVtx12));
+    if (idx_bytes > 0u) {
+        memcpy(mi, local_idx, idx_bytes);
+    }
+    t->hdrs = mh;
+    t->verts = mv;
+    t->local_idx = mi;
     s->geom_dirty = true;
     return id;
 }

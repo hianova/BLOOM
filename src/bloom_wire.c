@@ -315,7 +315,7 @@ static void put_f32_planes(WireWriter *ww, const float *vals, uint32_t count, si
 }
 
 static void get_f32_planes(WireReader *wr, float *vals, uint32_t count, size_t stride_bytes) {
-    if (count == 0u) return;
+    if (count == 0u || !vals) return;
     if ((size_t)count * 4u > wr->len - wr->pos) { wr->err = true; return; }
     uint32_t *raw = (uint32_t *)calloc(count, sizeof(uint32_t));
     if (!raw) { wr->err = true; return; }
@@ -343,7 +343,7 @@ static void put_u32_lanes(WireWriter *ww, const uint32_t *vals, uint32_t count, 
 }
 
 static void get_u32_lanes(WireReader *wr, uint32_t *vals, uint32_t count, size_t stride_bytes) {
-    if (count == 0u) return;
+    if (count == 0u || !vals) return;
     if ((size_t)count * 4u > wr->len - wr->pos) { wr->err = true; return; }
     uint32_t *tmp = (uint32_t *)calloc(count, sizeof(uint32_t));
     if (!tmp) { wr->err = true; return; }
@@ -367,7 +367,7 @@ static void put_u64_lanes(WireWriter *ww, const uint64_t *vals, uint32_t count, 
 }
 
 static void get_u64_lanes(WireReader *wr, uint64_t *vals, uint32_t count, size_t stride_bytes) {
-    if (count == 0u) return;
+    if (count == 0u || !vals) return;
     if ((size_t)count * 8u > wr->len - wr->pos) { wr->err = true; return; }
     uint64_t *tmp = (uint64_t *)calloc(count, sizeof(uint64_t));
     if (!tmp) { wr->err = true; return; }
@@ -498,27 +498,28 @@ bool bloom_wire_decode_pbr_manifest(const uint8_t *buf, size_t len, BloomPbrMani
     }
 
     if (mc > 0u) {
-        out_m->materials = (BloomPbrMaterialDesc *)calloc(mc, sizeof(BloomPbrMaterialDesc));
-        if (!out_m->materials) {
+        BloomPbrMaterialDesc *mats = (BloomPbrMaterialDesc *)calloc(mc, sizeof(BloomPbrMaterialDesc));
+        if (!mats) {
             bloom_pbr_manifest_free(out_m);
             return false;
         }
+        out_m->materials = mats;
         size_t st = sizeof(BloomPbrMaterialDesc);
-        for (int k = 0; k < 4; ++k) get_f32_planes(&wr, &out_m->materials[0].base_color_factor[k], mc, st);
-        for (int k = 0; k < 3; ++k) get_f32_planes(&wr, &out_m->materials[0].emissive_factor[k], mc, st);
-        get_f32_planes(&wr, &out_m->materials[0].metallic_factor, mc, st);
-        get_f32_planes(&wr, &out_m->materials[0].roughness_factor, mc, st);
-        get_f32_planes(&wr, &out_m->materials[0].normal_scale, mc, st);
+        for (int k = 0; k < 4; ++k) get_f32_planes(&wr, &mats[0].base_color_factor[k], mc, st);
+        for (int k = 0; k < 3; ++k) get_f32_planes(&wr, &mats[0].emissive_factor[k], mc, st);
+        get_f32_planes(&wr, &mats[0].metallic_factor, mc, st);
+        get_f32_planes(&wr, &mats[0].roughness_factor, mc, st);
+        get_f32_planes(&wr, &mats[0].normal_scale, mc, st);
         for (uint32_t i = 0u; i < mc; ++i) {
             uint8_t fl = wr_u8(&wr);
-            out_m->materials[i].double_sided = (uint8_t)(fl & 1u);
-            out_m->materials[i].alpha_mode = (uint8_t)((fl >> 1u) & 3u);
+            mats[i].double_sided = (uint8_t)(fl & 1u);
+            mats[i].alpha_mode = (uint8_t)((fl >> 1u) & 3u);
         }
-        for (uint32_t i = 0u; i < mc; ++i) out_m->materials[i].base_color_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
-        for (uint32_t i = 0u; i < mc; ++i) out_m->materials[i].mr_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
-        for (uint32_t i = 0u; i < mc; ++i) out_m->materials[i].normal_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
-        for (uint32_t i = 0u; i < mc; ++i) out_m->materials[i].emissive_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
-        for (uint32_t i = 0u; i < mc; ++i) out_m->materials[i].ao_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
+        for (uint32_t i = 0u; i < mc; ++i) mats[i].base_color_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
+        for (uint32_t i = 0u; i < mc; ++i) mats[i].mr_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
+        for (uint32_t i = 0u; i < mc; ++i) mats[i].normal_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
+        for (uint32_t i = 0u; i < mc; ++i) mats[i].emissive_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
+        for (uint32_t i = 0u; i < mc; ++i) mats[i].ao_tex = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
     }
 
     if (oc > 0u) {
@@ -527,17 +528,18 @@ bool bloom_wire_decode_pbr_manifest(const uint8_t *buf, size_t len, BloomPbrMani
             bloom_pbr_manifest_free(out_m);
             return false;
         }
-        out_m->objects = (BloomPbrObjectBinding *)calloc(oc, sizeof(BloomPbrObjectBinding));
-        if (!out_m->objects) {
+        BloomPbrObjectBinding *objs = (BloomPbrObjectBinding *)calloc(oc, sizeof(BloomPbrObjectBinding));
+        if (!objs) {
             for (uint32_t i = 0u; i < oc; ++i) free(oids[i]);
             free(oids);
             bloom_pbr_manifest_free(out_m);
             return false;
         }
-        for (uint32_t i = 0u; i < oc; ++i) out_m->objects[i].id = oids[i];
+        out_m->objects = objs;
+        for (uint32_t i = 0u; i < oc; ++i) objs[i].id = oids[i];
         free(oids);
         for (uint32_t i = 0u; i < oc; ++i) {
-            out_m->objects[i].material_index = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
+            objs[i].material_index = (int32_t)bloom_wire_zz_dec(wr_varu64(&wr));
         }
     }
 
@@ -933,23 +935,24 @@ bool bloom_wire_decode_bench_report(const uint8_t *buf, size_t len, BloomBenchRe
             bloom_bench_report_free(out_rep);
             return false;
         }
-        out_rep->metrics = (BloomBenchMetric *)calloc(n, sizeof(BloomBenchMetric));
-        if (!out_rep->metrics) {
+        BloomBenchMetric *mets = (BloomBenchMetric *)calloc(n, sizeof(BloomBenchMetric));
+        if (!mets) {
             for (uint32_t i = 0u; i < n; ++i) { free(names[i]); free(units[i]); }
             free(names); free(units);
             bloom_bench_report_free(out_rep);
             return false;
         }
+        out_rep->metrics = mets;
         for (uint32_t i = 0u; i < n; ++i) {
-            out_rep->metrics[i].name = names[i];
-            out_rep->metrics[i].unit = units[i];
+            mets[i].name = names[i];
+            mets[i].unit = units[i];
         }
         free(names);
         free(units);
         size_t st = sizeof(BloomBenchMetric);
-        get_u64_lanes(&wr, (uint64_t *)&out_rep->metrics[0].value, n, st);
-        for (uint32_t i = 0u; i < n; ++i) out_rep->metrics[i].bytes = wr_varu64(&wr);
-        get_u32_lanes(&wr, &out_rep->metrics[0].checksum, n, st);
+        get_u64_lanes(&wr, (uint64_t *)&mets[0].value, n, st);
+        for (uint32_t i = 0u; i < n; ++i) mets[i].bytes = wr_varu64(&wr);
+        get_u32_lanes(&wr, &mets[0].checksum, n, st);
     }
 
     if (wr.err) {

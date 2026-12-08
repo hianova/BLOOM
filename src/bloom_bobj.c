@@ -105,7 +105,7 @@ static uint32_t br_u32(BufReader *br) {
 }
 
 static void br_bytes(BufReader *br, void *dst, size_t n) {
-    if (n == 0u || !dst) return;
+    if (n == 0u || !dst || !br || !br->data) return;
     if (br->err || br->pos + n > br->len) {
         br->err = true;
         return;
@@ -177,29 +177,41 @@ static bool get_front_strings(BufReader *br, char **out_strs, uint32_t count) {
     char *prev = bloom_strdup_n("", 0u);
     size_t prev_len = 0u;
     if (!prev) return false;
-    for (uint32_t i = 0u; i < count; ++i) {
+    uint32_t i = 0u;
+    for (; i < count; ++i) {
         size_t lcp = (size_t)br_uvarint(br);
         size_t suf = (size_t)br_uvarint(br);
         if (br->err || lcp > prev_len || suf > br->len - br->pos) {
-            free(prev);
-            return false;
+            goto fail;
         }
         char *cur = (char *)malloc(lcp + suf + 1u);
         if (!cur) {
-            free(prev);
-            return false;
+            goto fail;
         }
-        if (lcp > 0u && prev) memcpy(cur, prev, lcp);
+        if (lcp > 0u) memcpy(cur, prev, lcp);
         br_bytes(br, cur + lcp, suf);
         cur[lcp + suf] = '\0';
         out_strs[i] = cur;
         free(prev);
         prev = bloom_strdup_n(cur, lcp + suf);
         prev_len = lcp + suf;
-        if (!prev) return false;
+        if (!prev) {
+            ++i;
+            goto fail;
+        }
     }
     free(prev);
-    return !br->err;
+    if (br->err) {
+        goto fail;
+    }
+    return true;
+fail:
+    free(prev);
+    for (uint32_t k = 0u; k < i; ++k) {
+        free(out_strs[k]);
+        out_strs[k] = NULL;
+    }
+    return false;
 }
 
 static void put_f32_byte_planes(BufWriter *bw, const float *vals, uint32_t count, size_t stride_bytes) {
@@ -214,7 +226,7 @@ static void put_f32_byte_planes(BufWriter *bw, const float *vals, uint32_t count
 }
 
 static void get_f32_byte_planes(BufReader *br, float *vals, uint32_t count, size_t stride_bytes) {
-    if (count == 0u) return;
+    if (count == 0u || !vals) return;
     uint32_t *raw = (uint32_t *)calloc(count, sizeof(uint32_t));
     if (!raw) { br->err = true; return; }
     for (int lane = 3; lane >= 0; --lane) {
@@ -244,7 +256,7 @@ static void put_u16_byte_lanes(BufWriter *bw, const uint16_t *vals, uint32_t cou
 }
 
 static void get_u16_byte_lanes(BufReader *br, uint16_t *vals, uint32_t count, size_t stride_bytes) {
-    if (count == 0u) return;
+    if (count == 0u || !vals) return;
     uint16_t *tmp = (uint16_t *)calloc(count, sizeof(uint16_t));
     if (!tmp) { br->err = true; return; }
     for (uint32_t i = 0u; i < count; ++i) tmp[i] = (uint16_t)br_u8(br) << 8u;
@@ -268,7 +280,7 @@ static void put_u32_byte_lanes(BufWriter *bw, const uint32_t *vals, uint32_t cou
 }
 
 static void get_u32_byte_lanes(BufReader *br, uint32_t *vals, uint32_t count, size_t stride_bytes) {
-    if (count == 0u) return;
+    if (count == 0u || !vals) return;
     uint32_t *tmp = (uint32_t *)calloc(count, sizeof(uint32_t));
     if (!tmp) { br->err = true; return; }
     for (int b = 0; b < 4; ++b) {
@@ -360,79 +372,111 @@ bool bloom_bobj_decode_row(const uint8_t *buf, size_t len, BloomBobjDoc *out_doc
     out_doc->object_cnt = oc;
     out_doc->analytic_cnt = ac;
     out_doc->hud_cnt = hc;
-    if (tc) out_doc->templates = (BloomBobjTemplate *)calloc(tc, sizeof(BloomBobjTemplate));
-    if (oc) out_doc->objects = (BloomBobjObject *)calloc(oc, sizeof(BloomBobjObject));
-    if (ac) out_doc->analytics = (BloomBobjAnalytic *)calloc(ac, sizeof(BloomBobjAnalytic));
-    if (hc) out_doc->huds = (BloomBobjHud *)calloc(hc, sizeof(BloomBobjHud));
-    if ((tc && !out_doc->templates) || (oc && !out_doc->objects) ||
-        (ac && !out_doc->analytics) || (hc && !out_doc->huds)) {
+    BloomBobjTemplate *tpls = tc ? (BloomBobjTemplate *)calloc(tc, sizeof(BloomBobjTemplate)) : NULL;
+    BloomBobjObject *objs = oc ? (BloomBobjObject *)calloc(oc, sizeof(BloomBobjObject)) : NULL;
+    BloomBobjAnalytic *anas = ac ? (BloomBobjAnalytic *)calloc(ac, sizeof(BloomBobjAnalytic)) : NULL;
+    BloomBobjHud *huds = hc ? (BloomBobjHud *)calloc(hc, sizeof(BloomBobjHud)) : NULL;
+    out_doc->templates = tpls;
+    out_doc->objects = objs;
+    out_doc->analytics = anas;
+    out_doc->huds = huds;
+    if ((tc && !tpls) || (oc && !objs) || (ac && !anas) || (hc && !huds)) {
         bloom_bobj_free(out_doc);
         return false;
     }
 
-    for (uint32_t i = 0u; i < tc; ++i) {
-        BloomBobjTemplate *t = &out_doc->templates[i];
-        uint16_t nl = br_u16(&br);
-        t->meshlet_cnt = br_u32(&br);
-        t->idx_bytes = br_u32(&br);
-        if (br.err || nl > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
-        t->name = (char *)malloc((size_t)nl + 1u);
-        if (!t->name) { bloom_bobj_free(out_doc); return false; }
-        br_bytes(&br, t->name, nl);
-        t->name[nl] = '\0';
-        if (has_geom && t->meshlet_cnt > 0u) {
-            size_t hb = (size_t)t->meshlet_cnt * sizeof(BloomMeshletHeader32);
-            size_t vb = (size_t)t->meshlet_cnt * BLOOM_CLUSTER_VTX * sizeof(BloomVtx12);
-            if (br.err || hb + vb + t->idx_bytes > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
-            t->hdrs = (BloomMeshletHeader32 *)malloc(hb);
-            t->verts = (BloomVtx12 *)malloc(vb);
-            t->local_idx = t->idx_bytes ? (uint8_t *)malloc(t->idx_bytes) : NULL;
-            if (!t->hdrs || !t->verts || (t->idx_bytes && !t->local_idx)) {
+    if (tpls != NULL) {
+        for (uint32_t i = 0u; i < tc; ++i) {
+            BloomBobjTemplate *t = &tpls[i];
+            uint16_t nl = br_u16(&br);
+            t->meshlet_cnt = br_u32(&br);
+            t->idx_bytes = br_u32(&br);
+            if (br.err || nl > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
+            char *tname = (char *)malloc((size_t)nl + 1u);
+            if (!tname) { bloom_bobj_free(out_doc); return false; }
+            br_bytes(&br, tname, nl);
+            tname[nl] = '\0';
+            t->name = tname;
+            if (has_geom && t->meshlet_cnt > 0u) {
+                size_t hb = (size_t)t->meshlet_cnt * sizeof(BloomMeshletHeader32);
+                size_t vb = (size_t)t->meshlet_cnt * BLOOM_CLUSTER_VTX * sizeof(BloomVtx12);
+                if (br.err || hb + vb + t->idx_bytes > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
+                BloomMeshletHeader32 *mh = (BloomMeshletHeader32 *)malloc(hb);
+                BloomVtx12 *mv = (BloomVtx12 *)malloc(vb);
+                uint8_t *mi = t->idx_bytes ? (uint8_t *)malloc(t->idx_bytes) : NULL;
+                if (!mh || !mv || (t->idx_bytes && !mi)) {
+                    free(mh); free(mv); free(mi);
+                    bloom_bobj_free(out_doc);
+                    return false;
+                }
+                br_bytes(&br, mh, hb);
+                br_bytes(&br, mv, vb);
+                if (mi != NULL) {
+                    br_bytes(&br, mi, t->idx_bytes);
+                }
+                t->hdrs = mh;
+                t->verts = mv;
+                t->local_idx = mi;
+            }
+        }
+    }
+    if (objs != NULL) {
+        for (uint32_t i = 0u; i < oc; ++i) {
+            br_bytes(&br, &objs[i].state, sizeof(BloomObjectState48));
+            br_bytes(&br, &objs[i].cspec, sizeof(BloomConstraintSpec));
+        }
+    }
+    if (anas != NULL) {
+        for (uint32_t i = 0u; i < ac; ++i) {
+            br_bytes(&br, &anas[i].prim, sizeof(BloomAnalyticPrim32));
+        }
+    }
+    if (huds != NULL) {
+        for (uint32_t i = 0u; i < hc; ++i) {
+            br_bytes(&br, &huds[i].bin, sizeof(BloomHudNodeBin));
+        }
+    }
+    if (objs != NULL) {
+        for (uint32_t i = 0u; i < oc; ++i) {
+            uint16_t sl = br_u16(&br);
+            if (br.err || sl > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
+            char *oid = (char *)malloc((size_t)sl + 1u);
+            if (!oid) { bloom_bobj_free(out_doc); return false; }
+            br_bytes(&br, oid, sl);
+            oid[sl] = '\0';
+            objs[i].id = oid;
+        }
+    }
+    if (anas != NULL) {
+        for (uint32_t i = 0u; i < ac; ++i) {
+            uint16_t sl = br_u16(&br);
+            if (br.err || sl > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
+            char *aid = (char *)malloc((size_t)sl + 1u);
+            if (!aid) { bloom_bobj_free(out_doc); return false; }
+            br_bytes(&br, aid, sl);
+            aid[sl] = '\0';
+            anas[i].id = aid;
+        }
+    }
+    if (huds != NULL) {
+        for (uint32_t i = 0u; i < hc; ++i) {
+            uint16_t il = huds[i].bin.id_len;
+            uint16_t ll = huds[i].bin.label_len;
+            if (br.err || (size_t)il + ll > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
+            char *hid = (char *)malloc((size_t)il + 1u);
+            char *hlbl = (char *)malloc((size_t)ll + 1u);
+            if (!hid || !hlbl) {
+                free(hid); free(hlbl);
                 bloom_bobj_free(out_doc);
                 return false;
             }
-            br_bytes(&br, t->hdrs, hb);
-            br_bytes(&br, t->verts, vb);
-            br_bytes(&br, t->local_idx, t->idx_bytes);
+            br_bytes(&br, hid, il);
+            hid[il] = '\0';
+            br_bytes(&br, hlbl, ll);
+            hlbl[ll] = '\0';
+            huds[i].id = hid;
+            huds[i].label = hlbl;
         }
-    }
-    for (uint32_t i = 0u; i < oc; ++i) {
-        br_bytes(&br, &out_doc->objects[i].state, sizeof(BloomObjectState48));
-        br_bytes(&br, &out_doc->objects[i].cspec, sizeof(BloomConstraintSpec));
-    }
-    for (uint32_t i = 0u; i < ac; ++i) {
-        br_bytes(&br, &out_doc->analytics[i].prim, sizeof(BloomAnalyticPrim32));
-    }
-    for (uint32_t i = 0u; i < hc; ++i) {
-        br_bytes(&br, &out_doc->huds[i].bin, sizeof(BloomHudNodeBin));
-    }
-    for (uint32_t i = 0u; i < oc; ++i) {
-        uint16_t sl = br_u16(&br);
-        if (br.err || sl > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
-        out_doc->objects[i].id = (char *)malloc((size_t)sl + 1u);
-        if (!out_doc->objects[i].id) { bloom_bobj_free(out_doc); return false; }
-        br_bytes(&br, out_doc->objects[i].id, sl);
-        out_doc->objects[i].id[sl] = '\0';
-    }
-    for (uint32_t i = 0u; i < ac; ++i) {
-        uint16_t sl = br_u16(&br);
-        if (br.err || sl > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
-        out_doc->analytics[i].id = (char *)malloc((size_t)sl + 1u);
-        if (!out_doc->analytics[i].id) { bloom_bobj_free(out_doc); return false; }
-        br_bytes(&br, out_doc->analytics[i].id, sl);
-        out_doc->analytics[i].id[sl] = '\0';
-    }
-    for (uint32_t i = 0u; i < hc; ++i) {
-        uint16_t il = out_doc->huds[i].bin.id_len;
-        uint16_t ll = out_doc->huds[i].bin.label_len;
-        if (br.err || (size_t)il + ll > br.len - br.pos) { bloom_bobj_free(out_doc); return false; }
-        out_doc->huds[i].id = (char *)malloc((size_t)il + 1u);
-        out_doc->huds[i].label = (char *)malloc((size_t)ll + 1u);
-        if (!out_doc->huds[i].id || !out_doc->huds[i].label) { bloom_bobj_free(out_doc); return false; }
-        br_bytes(&br, out_doc->huds[i].id, il);
-        out_doc->huds[i].id[il] = '\0';
-        br_bytes(&br, out_doc->huds[i].label, ll);
-        out_doc->huds[i].label[ll] = '\0';
     }
     if (br.err) {
         bloom_bobj_free(out_doc);
@@ -635,163 +679,171 @@ bool bloom_bobj_decode_col(const uint8_t *buf, size_t len, BloomBobjDoc *out_doc
     out_doc->object_cnt = oc;
     out_doc->analytic_cnt = ac;
     out_doc->hud_cnt = hc;
-    if (tc) out_doc->templates = (BloomBobjTemplate *)calloc(tc, sizeof(BloomBobjTemplate));
-    if (oc) out_doc->objects = (BloomBobjObject *)calloc(oc, sizeof(BloomBobjObject));
-    if (ac) out_doc->analytics = (BloomBobjAnalytic *)calloc(ac, sizeof(BloomBobjAnalytic));
-    if (hc) out_doc->huds = (BloomBobjHud *)calloc(hc, sizeof(BloomBobjHud));
-    if ((tc && !out_doc->templates) || (oc && !out_doc->objects) ||
-        (ac && !out_doc->analytics) || (hc && !out_doc->huds)) {
+    BloomBobjTemplate *tpls = tc ? (BloomBobjTemplate *)calloc(tc, sizeof(BloomBobjTemplate)) : NULL;
+    BloomBobjObject *objs = oc ? (BloomBobjObject *)calloc(oc, sizeof(BloomBobjObject)) : NULL;
+    BloomBobjAnalytic *anas = ac ? (BloomBobjAnalytic *)calloc(ac, sizeof(BloomBobjAnalytic)) : NULL;
+    BloomBobjHud *huds = hc ? (BloomBobjHud *)calloc(hc, sizeof(BloomBobjHud)) : NULL;
+    out_doc->templates = tpls;
+    out_doc->objects = objs;
+    out_doc->analytics = anas;
+    out_doc->huds = huds;
+    if ((tc && !tpls) || (oc && !objs) || (ac && !anas) || (hc && !huds)) {
         bloom_bobj_free(out_doc);
         return false;
     }
 
-    for (uint32_t i = 0u; i < tc; ++i) {
-        out_doc->templates[i].meshlet_cnt = (uint32_t)br_uvarint(&br);
-        out_doc->templates[i].idx_bytes = (uint32_t)br_uvarint(&br);
-    }
-    if (tc > 0u) {
+    if (tpls != NULL) {
+        for (uint32_t i = 0u; i < tc; ++i) {
+            tpls[i].meshlet_cnt = (uint32_t)br_uvarint(&br);
+            tpls[i].idx_bytes = (uint32_t)br_uvarint(&br);
+        }
         char **tnames = (char **)calloc(tc, sizeof(char *));
         if (!tnames || !get_front_strings(&br, tnames, tc)) {
             free(tnames);
             bloom_bobj_free(out_doc);
             return false;
         }
-        for (uint32_t i = 0u; i < tc; ++i) out_doc->templates[i].name = tnames[i];
+        for (uint32_t i = 0u; i < tc; ++i) tpls[i].name = tnames[i];
         free(tnames);
     }
 
-    if (has_geom) {
+    if (has_geom && tpls != NULL) {
         for (uint32_t ti = 0u; ti < tc; ++ti) {
-            BloomBobjTemplate *t = &out_doc->templates[ti];
+            BloomBobjTemplate *t = &tpls[ti];
             uint32_t mc = t->meshlet_cnt;
             if (mc > 0u) {
-                t->hdrs = (BloomMeshletHeader32 *)calloc(mc, sizeof(BloomMeshletHeader32));
-                t->verts = (BloomVtx12 *)calloc((size_t)mc * BLOOM_CLUSTER_VTX, sizeof(BloomVtx12));
-                if (!t->hdrs || !t->verts) { bloom_bobj_free(out_doc); return false; }
-            }
-            int64_t pv = 0, pi = 0, po = 0;
-            for (uint32_t m = 0u; m < mc; ++m) {
-                pv += zz_dec(br_uvarint(&br)); t->hdrs[m].vtx_offset = (uint32_t)pv;
-                pi += zz_dec(br_uvarint(&br)); t->hdrs[m].idx_offset = (uint32_t)pi;
-                t->hdrs[m].vtx_cnt = (uint16_t)br_uvarint(&br);
-                t->hdrs[m].tri_cnt = (uint16_t)br_uvarint(&br);
-                po += zz_dec(br_uvarint(&br)); t->hdrs[m].obj_id = (uint16_t)po;
-                t->hdrs[m].flags = (uint16_t)br_uvarint(&br);
-                t->hdrs[m].aabb_scale_tag = (uint32_t)br_uvarint(&br);
-            }
-            if (mc > 0u) {
+                BloomMeshletHeader32 *mh = (BloomMeshletHeader32 *)calloc(mc, sizeof(BloomMeshletHeader32));
+                BloomVtx12 *mv = (BloomVtx12 *)calloc((size_t)mc * BLOOM_CLUSTER_VTX, sizeof(BloomVtx12));
+                if (!mh || !mv) {
+                    free(mh); free(mv);
+                    bloom_bobj_free(out_doc);
+                    return false;
+                }
+                t->hdrs = mh;
+                t->verts = mv;
+                int64_t pv = 0, pi = 0, po = 0;
+                for (uint32_t m = 0u; m < mc; ++m) {
+                    pv += zz_dec(br_uvarint(&br)); mh[m].vtx_offset = (uint32_t)pv;
+                    pi += zz_dec(br_uvarint(&br)); mh[m].idx_offset = (uint32_t)pi;
+                    mh[m].vtx_cnt = (uint16_t)br_uvarint(&br);
+                    mh[m].tri_cnt = (uint16_t)br_uvarint(&br);
+                    po += zz_dec(br_uvarint(&br)); mh[m].obj_id = (uint16_t)po;
+                    mh[m].flags = (uint16_t)br_uvarint(&br);
+                    mh[m].aabb_scale_tag = (uint32_t)br_uvarint(&br);
+                }
                 for (int k = 0; k < 4; ++k) {
-                    get_u16_byte_lanes(&br, &t->hdrs[0].bsphere_f16[k], mc, sizeof(BloomMeshletHeader32));
+                    get_u16_byte_lanes(&br, &mh[0].bsphere_f16[k], mc, sizeof(BloomMeshletHeader32));
                 }
                 for (int k = 0; k < 3; ++k) {
-                    for (uint32_t m = 0u; m < mc; ++m) t->hdrs[m].cone_axis[k] = (int8_t)br_u8(&br);
+                    for (uint32_t m = 0u; m < mc; ++m) mh[m].cone_axis[k] = (int8_t)br_u8(&br);
                 }
-                for (uint32_t m = 0u; m < mc; ++m) t->hdrs[m].cone_cutoff = (int8_t)br_u8(&br);
-            }
-            uint32_t nv = mc * BLOOM_CLUSTER_VTX;
-            for (int k = 0; k < 3; ++k) {
-                int32_t prev = 0;
-                for (uint32_t v = 0u; v < nv; ++v) {
-                    prev += (int32_t)zz_dec(br_uvarint(&br));
-                    t->verts[v].pos_unorm16[k] = (uint16_t)prev;
+                for (uint32_t m = 0u; m < mc; ++m) mh[m].cone_cutoff = (int8_t)br_u8(&br);
+                uint32_t nv = mc * BLOOM_CLUSTER_VTX;
+                for (int k = 0; k < 3; ++k) {
+                    int32_t prev = 0;
+                    for (uint32_t v = 0u; v < nv; ++v) {
+                        prev += (int32_t)zz_dec(br_uvarint(&br));
+                        mv[v].pos_unorm16[k] = (uint16_t)prev;
+                    }
                 }
-            }
-            for (int k = 0; k < 2; ++k) {
-                int32_t prev = 0;
-                for (uint32_t v = 0u; v < nv; ++v) {
-                    prev += (int32_t)zz_dec(br_uvarint(&br));
-                    t->verts[v].oct_norm[k] = (int8_t)prev;
+                for (int k = 0; k < 2; ++k) {
+                    int32_t prev = 0;
+                    for (uint32_t v = 0u; v < nv; ++v) {
+                        prev += (int32_t)zz_dec(br_uvarint(&br));
+                        mv[v].oct_norm[k] = (int8_t)prev;
+                    }
                 }
-            }
-            for (int k = 0; k < 2; ++k) {
-                int32_t prev = 0;
-                for (uint32_t v = 0u; v < nv; ++v) {
-                    prev += (int32_t)zz_dec(br_uvarint(&br));
-                    t->verts[v].uv_u8[k] = (uint8_t)prev;
+                for (int k = 0; k < 2; ++k) {
+                    int32_t prev = 0;
+                    for (uint32_t v = 0u; v < nv; ++v) {
+                        prev += (int32_t)zz_dec(br_uvarint(&br));
+                        mv[v].uv_u8[k] = (uint8_t)prev;
+                    }
                 }
+                for (uint32_t v = 0u; v < nv; ++v) mv[v].joint_id = br_u8(&br);
+                for (uint32_t v = 0u; v < nv; ++v) mv[v].mat_id = br_u8(&br);
             }
-            for (uint32_t v = 0u; v < nv; ++v) t->verts[v].joint_id = br_u8(&br);
-            for (uint32_t v = 0u; v < nv; ++v) t->verts[v].mat_id = br_u8(&br);
             if (t->idx_bytes > 0u) {
-                t->local_idx = (uint8_t *)malloc(t->idx_bytes);
-                if (!t->local_idx) { bloom_bobj_free(out_doc); return false; }
+                uint8_t *mi = (uint8_t *)malloc(t->idx_bytes);
+                if (!mi) { bloom_bobj_free(out_doc); return false; }
+                t->local_idx = mi;
                 int32_t pidx = 0;
                 for (uint32_t k = 0u; k < t->idx_bytes; ++k) {
                     pidx += (int32_t)zz_dec(br_uvarint(&br));
-                    t->local_idx[k] = (uint8_t)pidx;
+                    mi[k] = (uint8_t)pidx;
                 }
             }
         }
     }
 
-    if (oc > 0u) {
+    if (objs != NULL) {
         size_t st = sizeof(BloomBobjObject);
-        for (int k = 0; k < 3; ++k) get_f32_byte_planes(&br, &out_doc->objects[0].state.pos[k], oc, st);
-        for (int k = 0; k < 4; ++k) get_u16_byte_lanes(&br, &out_doc->objects[0].state.quat_f16[k], oc, st);
-        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &out_doc->objects[0].state.scale_f16[k], oc, st);
-        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &out_doc->objects[0].state.dof_f16[k], oc, st);
-        for (int k = 0; k < 4; ++k) get_u16_byte_lanes(&br, &out_doc->objects[0].state.clip_plane_f16[k], oc, st);
-        get_u32_byte_lanes(&br, &out_doc->objects[0].state.rgba8_mat, oc, st);
-        for (uint32_t i = 0u; i < oc; ++i) out_doc->objects[i].state.flags = (uint32_t)br_uvarint(&br);
-        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &out_doc->objects[0].cspec.dof_min_f16[k], oc, st);
-        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &out_doc->objects[0].cspec.dof_max_f16[k], oc, st);
-        for (uint32_t i = 0u; i < oc; ++i) out_doc->objects[i].cspec.template_id = (uint16_t)br_uvarint(&br);
-        for (uint32_t i = 0u; i < oc; ++i) out_doc->objects[i].cspec.joint_mask = (uint16_t)br_uvarint(&br);
+        for (int k = 0; k < 3; ++k) get_f32_byte_planes(&br, &objs[0].state.pos[k], oc, st);
+        for (int k = 0; k < 4; ++k) get_u16_byte_lanes(&br, &objs[0].state.quat_f16[k], oc, st);
+        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &objs[0].state.scale_f16[k], oc, st);
+        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &objs[0].state.dof_f16[k], oc, st);
+        for (int k = 0; k < 4; ++k) get_u16_byte_lanes(&br, &objs[0].state.clip_plane_f16[k], oc, st);
+        get_u32_byte_lanes(&br, &objs[0].state.rgba8_mat, oc, st);
+        for (uint32_t i = 0u; i < oc; ++i) objs[i].state.flags = (uint32_t)br_uvarint(&br);
+        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &objs[0].cspec.dof_min_f16[k], oc, st);
+        for (int k = 0; k < 3; ++k) get_u16_byte_lanes(&br, &objs[0].cspec.dof_max_f16[k], oc, st);
+        for (uint32_t i = 0u; i < oc; ++i) objs[i].cspec.template_id = (uint16_t)br_uvarint(&br);
+        for (uint32_t i = 0u; i < oc; ++i) objs[i].cspec.joint_mask = (uint16_t)br_uvarint(&br);
     }
 
-    if (ac > 0u) {
+    if (anas != NULL) {
         size_t st = sizeof(BloomBobjAnalytic);
-        for (int k = 0; k < 3; ++k) get_f32_byte_planes(&br, &out_doc->analytics[0].prim.center[k], ac, st);
-        get_f32_byte_planes(&br, &out_doc->analytics[0].prim.radius, ac, st);
-        for (int k = 0; k < 4; ++k) get_u16_byte_lanes(&br, &out_doc->analytics[0].prim.axis_len_f16[k], ac, st);
-        get_u32_byte_lanes(&br, &out_doc->analytics[0].prim.rgba8, ac, st);
-        for (uint32_t i = 0u; i < ac; ++i) out_doc->analytics[i].prim.prim_kind_flags = (uint32_t)br_uvarint(&br);
+        for (int k = 0; k < 3; ++k) get_f32_byte_planes(&br, &anas[0].prim.center[k], ac, st);
+        get_f32_byte_planes(&br, &anas[0].prim.radius, ac, st);
+        for (int k = 0; k < 4; ++k) get_u16_byte_lanes(&br, &anas[0].prim.axis_len_f16[k], ac, st);
+        get_u32_byte_lanes(&br, &anas[0].prim.rgba8, ac, st);
+        for (uint32_t i = 0u; i < ac; ++i) anas[i].prim.prim_kind_flags = (uint32_t)br_uvarint(&br);
     }
 
-    if (hc > 0u) {
+    if (huds != NULL) {
         size_t st = sizeof(BloomBobjHud);
-        for (uint32_t i = 0u; i < hc; ++i) out_doc->huds[i].bin.kind = br_u8(&br);
+        for (uint32_t i = 0u; i < hc; ++i) huds[i].bin.kind = br_u8(&br);
         for (int k = 0; k < 4; ++k) {
             int32_t prev = 0;
             for (uint32_t i = 0u; i < hc; ++i) {
                 prev += (int32_t)zz_dec(br_uvarint(&br));
-                out_doc->huds[i].bin.bounds_q14_2[k] = (uint16_t)prev;
+                huds[i].bin.bounds_q14_2[k] = (uint16_t)prev;
             }
         }
-        get_u32_byte_lanes(&br, &out_doc->huds[0].bin.fill_rgba8, hc, st);
-        get_u32_byte_lanes(&br, &out_doc->huds[0].bin.border_rgba8, hc, st);
-        for (uint32_t i = 0u; i < hc; ++i) out_doc->huds[i].bin.radius_q6_2 = br_u8(&br);
+        get_u32_byte_lanes(&br, &huds[0].bin.fill_rgba8, hc, st);
+        get_u32_byte_lanes(&br, &huds[0].bin.border_rgba8, hc, st);
+        for (uint32_t i = 0u; i < hc; ++i) huds[i].bin.radius_q6_2 = br_u8(&br);
         int32_t prev_b = 0;
         for (uint32_t i = 0u; i < hc; ++i) {
             prev_b += (int32_t)zz_dec(br_uvarint(&br));
-            out_doc->huds[i].bin.bind_obj_idx = (uint16_t)prev_b;
+            huds[i].bin.bind_obj_idx = (uint16_t)prev_b;
         }
-        for (uint32_t i = 0u; i < hc; ++i) out_doc->huds[i].bin.bind_dof_slot = br_u8(&br);
+        for (uint32_t i = 0u; i < hc; ++i) huds[i].bin.bind_dof_slot = br_u8(&br);
     }
 
-    if (oc > 0u) {
+    if (objs != NULL) {
         char **oids = (char **)calloc(oc, sizeof(char *));
         if (!oids || !get_front_strings(&br, oids, oc)) { free(oids); bloom_bobj_free(out_doc); return false; }
-        for (uint32_t i = 0u; i < oc; ++i) out_doc->objects[i].id = oids[i];
+        for (uint32_t i = 0u; i < oc; ++i) objs[i].id = oids[i];
         free(oids);
     }
-    if (ac > 0u) {
+    if (anas != NULL) {
         char **aids = (char **)calloc(ac, sizeof(char *));
         if (!aids || !get_front_strings(&br, aids, ac)) { free(aids); bloom_bobj_free(out_doc); return false; }
-        for (uint32_t i = 0u; i < ac; ++i) out_doc->analytics[i].id = aids[i];
+        for (uint32_t i = 0u; i < ac; ++i) anas[i].id = aids[i];
         free(aids);
     }
-    if (hc > 0u) {
+    if (huds != NULL) {
         char **hids = (char **)calloc(hc, sizeof(char *));
         char **hlbls = (char **)calloc(hc, sizeof(char *));
         if (!hids || !hlbls || !get_front_strings(&br, hids, hc) || !get_front_strings(&br, hlbls, hc)) {
             free(hids); free(hlbls); bloom_bobj_free(out_doc); return false;
         }
         for (uint32_t i = 0u; i < hc; ++i) {
-            out_doc->huds[i].id = hids[i];
-            out_doc->huds[i].label = hlbls[i];
-            out_doc->huds[i].bin.id_len = (uint16_t)strlen(hids[i]);
-            out_doc->huds[i].bin.label_len = (uint16_t)strlen(hlbls[i]);
+            huds[i].id = hids[i];
+            huds[i].label = hlbls[i];
+            huds[i].bin.id_len = (uint16_t)strlen(hids[i]);
+            huds[i].bin.label_len = (uint16_t)strlen(hlbls[i]);
         }
         free(hids);
         free(hlbls);
