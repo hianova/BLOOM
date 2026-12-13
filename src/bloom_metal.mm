@@ -21,6 +21,7 @@ static constexpr uint32_t kSpriteAtlasDim = 512u;
 static constexpr uint32_t kPbrTexDim = 512u;
 static constexpr uint32_t kPbrTexSlices = 64u;
 static constexpr uint32_t kMaxGlyphsPerFrame = 32768u;
+static constexpr uint32_t kVfxMaxParticles = 4096u;
 
 struct GroundParamsGpu {
     uint32_t vp_w, vp_h, pick_x, pick_y;
@@ -159,6 +160,36 @@ struct BloomGpu {
     uint32_t hdr_w = 0u, hdr_h = 0u;
     uint32_t bloom_w = 0u, bloom_h = 0u;
 
+    /* Opt-in Directional Shadow Map (PCF 3x3) */
+    BloomShadowConfig shadow_cfg = bloom_shadow_default_config();
+    bool shadow_dirty = false;
+    std::string shadow_shader_path;
+    id<MTLLibrary> shadow_lib = nil;
+    id<MTLRenderPipelineState> p_mesh_shadow = nil;
+    id<MTLTexture> shadow_tex = nil;
+    id<MTLTexture> dummy_shadow_tex = nil;
+    uint32_t cur_shadow_res = 0u;
+
+    /* Opt-in GPU Particle VFX Ring */
+    std::string vfx_shader_path;
+    id<MTLLibrary> vfx_lib = nil;
+    id<MTLComputePipelineState> p_vfx_step = nil;
+    id<MTLRenderPipelineState> p_vfx_alpha = nil;
+    id<MTLRenderPipelineState> p_vfx_add = nil;
+    id<MTLRenderPipelineState> p_vfx_alpha_hdr = nil;
+    id<MTLRenderPipelineState> p_vfx_add_hdr = nil;
+    id<MTLBuffer> vfx_buf = nil;
+    std::vector<float> vfx_cpu_life;
+    uint32_t vfx_cursor = 0u;
+    uint32_t vfx_active_cnt = 0u;
+    uint32_t vfx_rng = 0x9E3779B9u;
+    float vfx_pending_dt = 0.0f;
+    float vfx_gravity = -6.0f;
+    float vfx_drag = 1.2f;
+    float vfx_emissive = 2.0f;
+    bool vfx_additive = true;
+    bool vfx_dirty = false;
+
     BloomGpuStats stats{};
     std::atomic<double> async_last_gpu_ms{0.0};
     std::vector<BloomGlyphInst> scratch_glyphs;
@@ -281,6 +312,8 @@ BloomGpu *bloom_gpu_create(void *ca_metal_layer, const char *shader_path) {
         g->sprite_shader_path = dir + "bloom_sprite.metal";
         g->vrs_shader_path = dir + "bloom_vrs.metal";
         g->postfx_shader_path = dir + "bloom_postfx.metal";
+        g->shadow_shader_path = dir + "bloom_shadow.metal";
+        g->vfx_shader_path = dir + "bloom_vfx.metal";
     }
     g->dev = MTLCreateSystemDefaultDevice();
     if (!g->dev) { delete g; return nullptr; }
@@ -370,6 +403,26 @@ BloomGpu *bloom_gpu_create(void *ca_metal_layer, const char *shader_path) {
     sd.storageMode = MTLStorageModePrivate;
     sd.allowGPUOptimizedContents = YES;
     g->sprite_atlas_tex = [g->dev newTextureWithDescriptor:sd];
+
+    /* 1x1 dummy depth texture (1.0) so f_meshlet_pbr always has a bound shadow texture slot */
+    MTLTextureDescriptor *dsd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                   width:1u height:1u mipmapped:NO];
+    dsd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    dsd.storageMode = MTLStorageModePrivate;
+    g->dummy_shadow_tex = [g->dev newTextureWithDescriptor:dsd];
+    {
+        id<MTLCommandBuffer> dcb = [g->q commandBuffer];
+        MTLRenderPassDescriptor *drp = [MTLRenderPassDescriptor renderPassDescriptor];
+        drp.depthAttachment.texture = g->dummy_shadow_tex;
+        drp.depthAttachment.loadAction = MTLLoadActionClear;
+        drp.depthAttachment.storeAction = MTLStoreActionStore;
+        drp.depthAttachment.clearDepth = 1.0;
+        id<MTLRenderCommandEncoder> de = [dcb renderCommandEncoderWithDescriptor:drp];
+        [de endEncoding];
+        [dcb commit];
+        [dcb waitUntilCompleted];
+    }
+    g->vfx_cpu_life.assign(kVfxMaxParticles, 0.0f);
 
     g->scratch_glyphs.resize(kMaxGlyphsPerFrame);
     g->vrs_supported = [g->dev supportsRasterizationRateMapWithLayerCount:1] ? true : false;
@@ -669,6 +722,146 @@ static bool ensure_postfx_ready(BloomGpu *g, uint32_t vp_w, uint32_t vp_h, bool 
            g->bloom_tex_a != nil && g->bloom_tex_b != nil;
 }
 
+static bool ensure_shadow_ready(BloomGpu *g) {
+    if (!g->shadow_cfg.enabled) return false;
+    if (!g->shadow_lib) {
+        g->shadow_lib = compile_aux_lib(g->dev, g->shadow_shader_path, bloom_embedded_shadow_shader());
+        if (!g->shadow_lib) return false;
+        NSError *err = nil;
+        id<MTLFunction> vf = [g->shadow_lib newFunctionWithName:@"v_meshlet_shadow"];
+        if (!vf) return false;
+        MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+        d.vertexFunction = vf;
+        d.fragmentFunction = nil;
+        d.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
+        d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        g->p_mesh_shadow = [g->dev newRenderPipelineStateWithDescriptor:d error:&err];
+        if (!g->p_mesh_shadow || err) return false;
+    }
+    uint32_t res = std::clamp(g->shadow_cfg.resolution, 256u, 4096u);
+    if (!g->shadow_tex || g->cur_shadow_res != res) {
+        MTLTextureDescriptor *sd =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                               width:res height:res mipmapped:NO];
+        sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        sd.storageMode = MTLStorageModePrivate;
+        sd.allowGPUOptimizedContents = YES;
+        g->shadow_tex = [g->dev newTextureWithDescriptor:sd];
+        g->cur_shadow_res = res;
+    }
+    return g->p_mesh_shadow != nil && g->shadow_tex != nil;
+}
+
+static void build_dir_shadow_uniforms(const BloomShadowConfig &cfg, const BloomLight32 *lt_ptr,
+                                      uint32_t lt_cnt, BloomShadowUniforms *out) {
+    std::memset(out, 0, sizeof(*out));
+    float dir[3] = {-0.45f, -0.78f, 0.43f};
+    if (lt_ptr && lt_cnt > 0u) {
+        for (uint32_t i = 0u; i < lt_cnt; ++i) {
+            if (lt_ptr[i].kind == BLOOM_LIGHT_DIR) {
+                dir[0] = lt_ptr[i].pos_or_dir[0];
+                dir[1] = lt_ptr[i].pos_or_dir[1];
+                dir[2] = lt_ptr[i].pos_or_dir[2];
+                break;
+            }
+        }
+    }
+    float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    if (dl < 1e-5f) { dir[0] = 0.0f; dir[1] = -1.0f; dir[2] = 0.0f; dl = 1.0f; }
+    float fwd[3] = {dir[0] / dl, dir[1] / dl, dir[2] / dl};
+    float up_ref[3] = {(std::fabs(fwd[1]) > 0.96f) ? 0.0f : 0.0f,
+                       (std::fabs(fwd[1]) > 0.96f) ? 0.0f : 1.0f,
+                       (std::fabs(fwd[1]) > 0.96f) ? 1.0f : 0.0f};
+    /* right = normalize(cross(fwd, up_ref)) */
+    float right[3] = {
+        fwd[1] * up_ref[2] - fwd[2] * up_ref[1],
+        fwd[2] * up_ref[0] - fwd[0] * up_ref[2],
+        fwd[0] * up_ref[1] - fwd[1] * up_ref[0]
+    };
+    float rl = std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+    if (rl < 1e-5f) rl = 1.0f;
+    right[0] /= rl; right[1] /= rl; right[2] /= rl;
+    float up[3] = {
+        right[1] * fwd[2] - right[2] * fwd[1],
+        right[2] * fwd[0] - right[0] * fwd[2],
+        right[0] * fwd[1] - right[1] * fwd[0]
+    };
+    float half_ext = std::max(cfg.ortho_extent, 1.0f) * 0.5f;
+    float depth_span = std::max(half_ext * 6.0f, 40.0f);
+    float eye[3] = {
+        cfg.focus[0] - fwd[0] * (depth_span * 0.5f),
+        cfg.focus[1] - fwd[1] * (depth_span * 0.5f),
+        cfg.focus[2] - fwd[2] * (depth_span * 0.5f)
+    };
+    float inv_e = 1.0f / half_ext;
+    float inv_d = 1.0f / depth_span;
+    /* Column-major ortho(x in [-half_ext,half_ext], y in [-half_ext,half_ext], z in [0, depth_span]) */
+    out->light_vp[0]  = right[0] * inv_e;
+    out->light_vp[1]  = up[0]    * inv_e;
+    out->light_vp[2]  = fwd[0]   * inv_d;
+    out->light_vp[3]  = 0.0f;
+    out->light_vp[4]  = right[1] * inv_e;
+    out->light_vp[5]  = up[1]    * inv_e;
+    out->light_vp[6]  = fwd[1]   * inv_d;
+    out->light_vp[7]  = 0.0f;
+    out->light_vp[8]  = right[2] * inv_e;
+    out->light_vp[9]  = up[2]    * inv_e;
+    out->light_vp[10] = fwd[2]   * inv_d;
+    out->light_vp[11] = 0.0f;
+    out->light_vp[12] = -(right[0] * eye[0] + right[1] * eye[1] + right[2] * eye[2]) * inv_e;
+    out->light_vp[13] = -(up[0] * eye[0] + up[1] * eye[1] + up[2] * eye[2]) * inv_e;
+    out->light_vp[14] = -(fwd[0] * eye[0] + fwd[1] * eye[1] + fwd[2] * eye[2]) * inv_d;
+    out->light_vp[15] = 1.0f;
+    out->bias = cfg.bias;
+    out->normal_bias = cfg.normal_bias;
+    out->inv_res = 1.0f / (float)std::clamp(cfg.resolution, 256u, 4096u);
+    out->strength = std::clamp(cfg.strength, 0.0f, 1.0f);
+}
+
+static bool ensure_vfx_ready(BloomGpu *g, bool hdr) {
+    if (!g->vfx_lib) {
+        g->vfx_lib = compile_aux_lib(g->dev, g->vfx_shader_path, bloom_embedded_vfx_shader());
+        if (!g->vfx_lib) return false;
+        g->p_vfx_step = make_cpso(g->dev, g->vfx_lib, "k_vfx_step");
+        g->p_vfx_alpha = make_rpso(g->dev, g->vfx_lib, "v_vfx_billboard", "f_vfx_billboard",
+                                   true, true, MTLPixelFormatDepth32Float, MTLPixelFormatBGRA8Unorm);
+        /* Additive blending: Src = 1, Dst = 1 */
+        auto make_add_pso = [&](MTLPixelFormat cfmt) -> id<MTLRenderPipelineState> {
+            NSError *err = nil;
+            id<MTLFunction> vf = [g->vfx_lib newFunctionWithName:@"v_vfx_billboard"];
+            id<MTLFunction> ff = [g->vfx_lib newFunctionWithName:@"f_vfx_billboard"];
+            MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+            d.vertexFunction = vf; d.fragmentFunction = ff;
+            d.colorAttachments[0].pixelFormat = cfmt;
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+            d.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            return [g->dev newRenderPipelineStateWithDescriptor:d error:&err];
+        };
+        g->p_vfx_add = make_add_pso(MTLPixelFormatBGRA8Unorm);
+        g->p_vfx_alpha_hdr = make_rpso(g->dev, g->vfx_lib, "v_vfx_billboard", "f_vfx_billboard",
+                                       true, true, MTLPixelFormatDepth32Float, MTLPixelFormatRGBA16Float);
+        g->p_vfx_add_hdr = make_add_pso(MTLPixelFormatRGBA16Float);
+        if (!g->p_vfx_step || !g->p_vfx_alpha || !g->p_vfx_add ||
+            !g->p_vfx_alpha_hdr || !g->p_vfx_add_hdr) {
+            return false;
+        }
+    }
+    if (!g->vfx_buf) {
+        g->vfx_buf = [g->dev newBufferWithLength:(size_t)kVfxMaxParticles * sizeof(BloomParticle48)
+                                         options:MTLResourceStorageModeShared];
+        if (!g->vfx_buf) return false;
+        std::memset(g->vfx_buf.contents, 0, (size_t)kVfxMaxParticles * sizeof(BloomParticle48));
+    }
+    (void)hdr;
+    return g->vfx_buf != nil;
+}
+
 static void encode_hud_draws(BloomGpu *g, id<MTLRenderCommandEncoder> enc, uint32_t s,
                            const BloomFrameUniforms &u,
                            uint32_t opq_cnt, size_t off_oq,
@@ -746,7 +939,8 @@ static void encode_hud_draws(BloomGpu *g, id<MTLRenderCommandEncoder> enc, uint3
 static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint32_t vp_h,
                             bool force, bool headless, const GroundRequest *greq) {
     if (!g || !scene || vp_w == 0u || vp_h == 0u) return false;
-    if (!bloom_scene_is_dirty(scene) && !g->vrs_frame_dirty && !g->postfx_dirty && !force) {
+    if (!bloom_scene_is_dirty(scene) && !g->vrs_frame_dirty && !g->postfx_dirty &&
+        !g->shadow_dirty && !g->vfx_dirty && !force) {
         g->stats.idle_skipped_frames++;
         return true;
     }
@@ -949,6 +1143,52 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
 
     bool use_vrs = ensure_vrs_ready(g, vp_w, vp_h, s);
     bool use_postfx = (!use_vrs && g->postfx_cfg.enabled && ensure_postfx_ready(g, vp_w, vp_h, use_pbr));
+    bool use_shadow = (use_pbr && mh_cnt > 0u && lt_cnt > 0u && g->priv_vtx && g->priv_lidx &&
+                       ensure_shadow_ready(g));
+    BloomShadowUniforms shadow_u{};
+    if (use_shadow) {
+        build_dir_shadow_uniforms(g->shadow_cfg, lt_ptr, lt_cnt, &shadow_u);
+        MTLRenderPassDescriptor *srp = [MTLRenderPassDescriptor renderPassDescriptor];
+        srp.depthAttachment.texture = g->shadow_tex;
+        srp.depthAttachment.loadAction = MTLLoadActionClear;
+        srp.depthAttachment.storeAction = MTLStoreActionStore;
+        srp.depthAttachment.clearDepth = 1.0;
+        id<MTLRenderCommandEncoder> senc = [cmd renderCommandEncoderWithDescriptor:srp];
+        [senc setDepthStencilState:g->ds_3d_write];
+        [senc setCullMode:MTLCullModeNone];
+        [senc setRenderPipelineState:g->p_mesh_shadow];
+        [senc setVertexBuffer:g->wc_ring[s] offset:off_mh atIndex:0];
+        [senc setVertexBuffer:g->priv_vtx offset:0 atIndex:1];
+        [senc setVertexBuffer:g->priv_lidx offset:0 atIndex:2];
+        [senc setVertexBuffer:g->wc_ring[s] offset:off_st atIndex:3];
+        [senc setVertexBytes:&shadow_u length:sizeof(shadow_u) atIndex:4];
+        [senc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                         indexCount:(BLOOM_CLUSTER_TRI * 3u)
+                          indexType:MTLIndexTypeUInt16
+                        indexBuffer:g->priv_id_idx16
+                  indexBufferOffset:0
+                      instanceCount:mh_cnt];
+        [senc endEncoding];
+    }
+
+    bool use_vfx = (g->vfx_active_cnt > 0u && ensure_vfx_ready(g, use_postfx));
+    BloomVfxParams vfx_p{
+        g->vfx_pending_dt, g->vfx_gravity, g->vfx_drag, g->vfx_emissive,
+        kVfxMaxParticles,
+        (g->vfx_additive ? 1u : 0u) | (use_postfx ? 2u : 0u),
+        {0u, 0u}
+    };
+    if (use_vfx && g->vfx_pending_dt > 0.0f) {
+        id<MTLComputeCommandEncoder> vce = [cmd computeCommandEncoder];
+        [vce setComputePipelineState:g->p_vfx_step];
+        [vce setBuffer:g->vfx_buf offset:0 atIndex:0];
+        [vce setBytes:&vfx_p length:sizeof(vfx_p) atIndex:1];
+        [vce dispatchThreadgroups:MTLSizeMake((kVfxMaxParticles + 63u) / 64u, 1u, 1u)
+            threadsPerThreadgroup:MTLSizeMake(64u, 1u, 1u)];
+        [vce endEncoding];
+        g->vfx_pending_dt = 0.0f;
+    }
+
     bool has_hud = (opq_cnt > 0u || sh_cnt > 0u || alp_cnt > 0u || gl_cnt > 0u || sp_cnt > 0u);
     BloomEnvironment env = bloom_scene_get_environment(scene);
 
@@ -990,13 +1230,15 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
         [enc setVertexBuffer:g->wc_ring[s] offset:off_st atIndex:4];
         [enc setVertexBytes:&u length:sizeof(u) atIndex:5];
         if (use_pbr) {
-            uint32_t lmeta[4] = {lt_cnt, use_postfx ? 1u : 0u, 0u, 0u};
+            uint32_t lmeta[4] = {lt_cnt, (use_postfx ? 1u : 0u) | (use_shadow ? 2u : 0u), 0u, 0u};
             [enc setFragmentBuffer:g->wc_ring[s] offset:off_mat atIndex:0];
             [enc setFragmentBuffer:g->wc_ring[s] offset:off_lt atIndex:1];
             [enc setFragmentBytes:lmeta length:sizeof(lmeta) atIndex:2];
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:3];
             [enc setFragmentBytes:&env length:sizeof(env) atIndex:4];
+            [enc setFragmentBytes:&shadow_u length:sizeof(shadow_u) atIndex:5];
             [enc setFragmentTexture:g->pbr_tex_array atIndex:0];
+            [enc setFragmentTexture:(use_shadow ? g->shadow_tex : g->dummy_shadow_tex) atIndex:1];
         }
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16
                        indexBuffer:g->priv_id_idx16 indexBufferOffset:0
@@ -1011,6 +1253,18 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
         [enc setFragmentBuffer:g->wc_ring[s] offset:off_pr atIndex:0];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:pr_cnt];
+    }
+    if (use_vfx) {
+        [enc setDepthStencilState:g->ds_3d_nowrite];
+        [enc setCullMode:MTLCullModeNone];
+        id<MTLRenderPipelineState> vpso = use_postfx
+            ? (g->vfx_additive ? g->p_vfx_add_hdr : g->p_vfx_alpha_hdr)
+            : (g->vfx_additive ? g->p_vfx_add : g->p_vfx_alpha);
+        [enc setRenderPipelineState:vpso];
+        [enc setVertexBuffer:g->vfx_buf offset:0 atIndex:0];
+        [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+        [enc setVertexBytes:&vfx_p length:sizeof(vfx_p) atIndex:2];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:kVfxMaxParticles];
     }
     if (!use_vrs && !use_postfx) {
         encode_hud_draws(g, enc, s, u, opq_cnt, off_oq, sh_cnt, off_sh,
@@ -1191,6 +1445,8 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
     bloom_scene_clear_dirty(scene);
     g->vrs_frame_dirty = false;
     g->postfx_dirty = false;
+    g->shadow_dirty = false;
+    g->vfx_dirty = false;
     g->stats.submitted_cbs++;
     g->stats.last_cpu_pack_us = std::chrono::duration<double, std::micro>(t_cpu1 - t_cpu0).count();
     g->stats.last_wc_bytes = (uint32_t)total_wc;
@@ -1199,6 +1455,9 @@ static bool render_internal(BloomGpu *g, BloomScene *scene, uint32_t vp_w, uint3
     g->stats.vrs_supported = g->vrs_supported;
     g->stats.vrs_active = use_vrs;
     g->stats.postfx_active = use_postfx;
+    g->stats.shadow_active = use_shadow;
+    g->stats.shadow_res = use_shadow ? g->cur_shadow_res : 0u;
+    g->stats.vfx_active_count = g->vfx_active_cnt;
     g->stats.vrs_phys_w = use_vrs ? g->vrs_phys_w : vp_w;
     g->stats.vrs_phys_h = use_vrs ? g->vrs_phys_h : vp_h;
     g->stats.vrs_pixel_ratio = use_vrs
@@ -1500,4 +1759,102 @@ void bloom_gpu_set_postfx(BloomGpu *gpu, const BloomPostFxConfig *cfg) {
 
 BloomPostFxConfig bloom_gpu_get_postfx(const BloomGpu *gpu) {
     return gpu ? gpu->postfx_cfg : bloom_postfx_default_config();
+}
+
+void bloom_gpu_set_shadow(BloomGpu *gpu, const BloomShadowConfig *cfg) {
+    if (!gpu) return;
+    BloomShadowConfig next = cfg ? *cfg : bloom_shadow_default_config();
+    next.resolution = std::clamp(next.resolution, 256u, 4096u);
+    next.ortho_extent = std::clamp(next.ortho_extent, 1.0f, 512.0f);
+    next.bias = std::clamp(next.bias, 0.0f, 0.1f);
+    next.normal_bias = std::clamp(next.normal_bias, 0.0f, 1.0f);
+    next.strength = std::clamp(next.strength, 0.0f, 1.0f);
+    gpu->shadow_cfg = next;
+    gpu->shadow_dirty = true;
+}
+
+BloomShadowConfig bloom_gpu_get_shadow(const BloomGpu *gpu) {
+    return gpu ? gpu->shadow_cfg : bloom_shadow_default_config();
+}
+
+static inline float vfx_rand01(uint32_t *state) {
+    uint32_t x = *state;
+    x ^= x << 13u; x ^= x >> 17u; x ^= x << 5u;
+    *state = x ? x : 0x6D2B79F5u;
+    return (float)(*state & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+
+void bloom_gpu_vfx_emit_burst(BloomGpu *gpu, const BloomVfxBurstDesc *desc) {
+    if (!gpu || !desc || desc->count == 0u) return;
+    if (!ensure_vfx_ready(gpu, gpu->postfx_cfg.enabled)) return;
+    gpu->vfx_gravity = desc->gravity;
+    gpu->vfx_drag = std::max(desc->drag, 0.0f);
+    gpu->vfx_emissive = std::clamp(desc->emissive_boost, 0.1f, 32.0f);
+    gpu->vfx_additive = desc->additive;
+    BloomParticle48 *pts = static_cast<BloomParticle48 *>(gpu->vfx_buf.contents);
+    uint32_t cnt = std::min(desc->count, kVfxMaxParticles);
+    float smin = std::min(desc->speed_min, desc->speed_max);
+    float smax = std::max(desc->speed_min, desc->speed_max);
+    float lmin = std::max(std::min(desc->life_min, desc->life_max), 0.05f);
+    float lmax = std::max(desc->life_max, lmin);
+    for (uint32_t i = 0u; i < cnt; ++i) {
+        uint32_t idx = gpu->vfx_cursor % kVfxMaxParticles;
+        gpu->vfx_cursor++;
+        float dx = (vfx_rand01(&gpu->vfx_rng) * 2.0f - 1.0f) * desc->spread;
+        float dy = vfx_rand01(&gpu->vfx_rng) * desc->spread + 0.25f;
+        float dz = (vfx_rand01(&gpu->vfx_rng) * 2.0f - 1.0f) * desc->spread;
+        float dl = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dl < 1e-5f) dl = 1.0f;
+        float sp = smin + (smax - smin) * vfx_rand01(&gpu->vfx_rng);
+        float lf = lmin + (lmax - lmin) * vfx_rand01(&gpu->vfx_rng);
+        BloomParticle48 p{};
+        p.pos[0] = desc->pos[0];
+        p.pos[1] = desc->pos[1];
+        p.pos[2] = desc->pos[2];
+        p.life = lf;
+        p.max_life = lf;
+        p.vel[0] = desc->vel[0] + (dx / dl) * sp;
+        p.vel[1] = desc->vel[1] + (dy / dl) * sp;
+        p.vel[2] = desc->vel[2] + (dz / dl) * sp;
+        p.size_start = std::max(desc->size_start, 0.005f);
+        p.size_end = std::max(desc->size_end, 0.002f);
+        p.rgba_start = desc->rgba_start;
+        p.rgba_end = desc->rgba_end;
+        pts[idx] = p;
+        if (gpu->vfx_cpu_life[idx] <= 0.0f) gpu->vfx_active_cnt++;
+        gpu->vfx_cpu_life[idx] = lf;
+    }
+    gpu->vfx_dirty = true;
+}
+
+void bloom_gpu_vfx_step(BloomGpu *gpu, float dt_sec) {
+    if (!gpu || dt_sec <= 0.0f || gpu->vfx_active_cnt == 0u) return;
+    gpu->vfx_pending_dt = std::clamp(gpu->vfx_pending_dt + dt_sec, 0.0f, 0.25f);
+    uint32_t alive = 0u;
+    for (uint32_t i = 0u; i < kVfxMaxParticles; ++i) {
+        if (gpu->vfx_cpu_life[i] > 0.0f) {
+            gpu->vfx_cpu_life[i] -= dt_sec;
+            if (gpu->vfx_cpu_life[i] > 0.0f) alive++;
+            else gpu->vfx_cpu_life[i] = 0.0f;
+        }
+    }
+    gpu->vfx_active_cnt = alive;
+    gpu->stats.vfx_active_count = alive;
+    gpu->vfx_dirty = true;
+}
+
+void bloom_gpu_vfx_clear(BloomGpu *gpu) {
+    if (!gpu) return;
+    if (gpu->vfx_buf) {
+        std::memset(gpu->vfx_buf.contents, 0, (size_t)kVfxMaxParticles * sizeof(BloomParticle48));
+    }
+    std::fill(gpu->vfx_cpu_life.begin(), gpu->vfx_cpu_life.end(), 0.0f);
+    gpu->vfx_active_cnt = 0u;
+    gpu->vfx_pending_dt = 0.0f;
+    gpu->stats.vfx_active_count = 0u;
+    gpu->vfx_dirty = true;
+}
+
+uint32_t bloom_gpu_vfx_active_count(const BloomGpu *gpu) {
+    return gpu ? gpu->vfx_active_cnt : 0u;
 }

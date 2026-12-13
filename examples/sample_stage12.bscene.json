@@ -1,0 +1,262 @@
+{
+  "schema": "bloom.bscene/v1",
+  "viewport": {
+    "width": 1280,
+    "height": 720,
+    "frames": 45,
+    "fps": 30
+  },
+  "environment": {
+    "clear_rgba": [0.03, 0.05, 0.09, 1.0],
+    "sky_zenith": [0.06, 0.14, 0.28],
+    "sky_ground": [0.02, 0.04, 0.07],
+    "fog_color": [0.04, 0.07, 0.13],
+    "fog_density": 0.015,
+    "exposure": 1.15,
+    "env_intensity": 0.85
+  },
+  "postfx": {
+    "enabled": true,
+    "bloom_threshold": 1.0,
+    "bloom_intensity": 0.35,
+    "vignette": 0.18,
+    "exposure_override": 0.0
+  },
+  "shadow": {
+    "enabled": true,
+    "resolution": 2048,
+    "ortho_extent": 14.0,
+    "bias": 0.0018,
+    "normal_bias": 0.025,
+    "strength": 0.88,
+    "focus": [0.0, 0.5, 0.0]
+  },
+  "camera": {
+    "target": [0.0, 0.8, 0.0],
+    "yaw_deg": 32.0,
+    "pitch_deg": 24.0,
+    "dist": 8.4,
+    "focal": 1.75,
+    "trauma": 0.0,
+    "orbit_deg_per_sec": 12.0
+  },
+  "lights": [
+    {
+      "kind": "dir",
+      "pos_or_dir": [-0.55, -0.78, 0.30],
+      "rgba": "#FFF3E0FF",
+      "intensity": 2.6
+    },
+    {
+      "kind": "point",
+      "pos_or_dir": [2.2, 2.5, 2.0],
+      "range": 14.0,
+      "rgba": "#38D0FFFF",
+      "intensity": 2.1
+    }
+  ],
+  "materials": [
+    {
+      "id": "stage_floor",
+      "base_rgba": "#243044FF",
+      "emissive_rgba": "#000000FF",
+      "metallic": 0.12,
+      "roughness": 0.62,
+      "ao": 1.0
+    },
+    {
+      "id": "cobalt_pillar",
+      "base_rgba": "#4D88FFFF",
+      "emissive_rgba": "#0A1E44FF",
+      "metallic": 0.72,
+      "roughness": 0.28,
+      "ao": 1.0
+    },
+    {
+      "id": "amber_beacon",
+      "base_rgba": "#FFB347FF",
+      "emissive_rgba": "#FF9800FF",
+      "metallic": 0.25,
+      "roughness": 0.22,
+      "ao": 1.0
+    }
+  ],
+  "assets": [
+    {
+      "id": "floor_mesh",
+      "kind": "plane",
+      "width": 12.0,
+      "depth": 12.0,
+      "seg_x": 6,
+      "seg_z": 6,
+      "material": "stage_floor"
+    },
+    {
+      "id": "pillar_mesh",
+      "kind": "cylinder",
+      "r_top": 0.55,
+      "r_bot": 0.68,
+      "height": 2.2,
+      "segs": 24,
+      "material": "cobalt_pillar"
+    },
+    {
+      "id": "beacon_mesh",
+      "kind": "sphere",
+      "radius": 0.52,
+      "seg_u": 24,
+      "seg_v": 14,
+      "material": "amber_beacon"
+    }
+  ],
+  "objects": [
+    {
+      "id": "stage_plane",
+      "asset": "floor_mesh",
+      "pos": [0.0, 0.0, 0.0],
+      "material": "stage_floor"
+    },
+    {
+      "id": "pillar_left",
+      "asset": "pillar_mesh",
+      "pos": [-1.8, 1.1, -0.4],
+      "material": "cobalt_pillar"
+    },
+    {
+      "id": "pillar_right",
+      "asset": "pillar_mesh",
+      "pos": [1.8, 1.1, 0.4],
+      "material": "cobalt_pillar"
+    },
+    {
+      "id": "hero_beacon",
+      "asset": "beacon_mesh",
+      "pos": [0.0, 1.25, 0.0],
+      "material": "amber_beacon"
+    }
+  ],
+  "animations": [
+    {
+      "target": "hero_beacon",
+      "channel": "pos_y",
+      "t_start": 0.0,
+      "t_end": 1.5,
+      "v_start": 0.95,
+      "v_end": 1.85,
+      "easing": "cubic",
+      "loop": "ping_pong"
+    },
+    {
+      "target": "pillar_left",
+      "channel": "rot_y",
+      "t_start": 0.0,
+      "t_end": 1.5,
+      "v_start": 0.0,
+      "v_end": 3.14159,
+      "easing": "linear",
+      "loop": "repeat"
+    }
+  ],
+  "vfx_bursts": [
+    {
+      "at_sec": 0.05,
+      "pos": [0.0, 2.1, 0.0],
+      "vel": [0.0, 2.2, 0.0],
+      "spread": 1.35,
+      "speed_min": 1.2,
+      "speed_max": 3.8,
+      "life_min": 0.7,
+      "life_max": 1.4,
+      "size_start": 0.14,
+      "size_end": 0.03,
+      "rgba_start": "#FFD278FF",
+      "rgba_end": "#38D0FF00",
+      "count": 120,
+      "gravity": -3.2,
+      "drag": 1.0,
+      "emissive_boost": 2.6,
+      "additive": true
+    },
+    {
+      "at_sec": 0.55,
+      "pos": [0.0, 1.6, 0.0],
+      "vel": [0.4, 1.8, -0.3],
+      "spread": 1.5,
+      "speed_min": 1.0,
+      "speed_max": 3.2,
+      "life_min": 0.5,
+      "life_max": 1.1,
+      "size_start": 0.12,
+      "size_end": 0.02,
+      "rgba_start": "#38D0FFFF",
+      "rgba_end": "#4D88FF00",
+      "count": 96,
+      "gravity": -2.4,
+      "drag": 1.1,
+      "emissive_boost": 2.4,
+      "additive": true
+    }
+  ],
+  "audio_cues": [
+    {
+      "at_sec": 0.05,
+      "kind": "chime",
+      "source_id": 1,
+      "gain": 0.65,
+      "pan": -0.15,
+      "pitch_scale": 1.05
+    },
+    {
+      "at_sec": 0.55,
+      "kind": "whoosh",
+      "source_id": 2,
+      "gain": 0.55,
+      "pan": 0.25,
+      "pitch_scale": 1.0
+    }
+  ],
+  "ui_a2ui": [
+    {
+      "id": "hud_panel",
+      "kind": "Panel",
+      "x": 24,
+      "y": 24,
+      "w": 360,
+      "h": 116,
+      "pad": 14,
+      "gap": 8,
+      "radius": 10,
+      "fill_rgba": "#0F1622DA",
+      "border_rgba": "#38D0FFCC"
+    },
+    {
+      "id": "hud_title",
+      "kind": "Text",
+      "parent": "hud_panel",
+      "label": "BLOOM Stage 1/2 Grounded Stage",
+      "font_px": 18,
+      "h": 26,
+      "text_rgba": "#F0F6FFFF"
+    },
+    {
+      "id": "hud_metric",
+      "kind": "Text",
+      "parent": "hud_panel",
+      "label": "Shadow PCF 3x3 + HDR VFX + Spatial Audio",
+      "font_px": 13,
+      "h": 20,
+      "text_rgba": "#8CE4FFFF"
+    },
+    {
+      "id": "hud_bar",
+      "kind": "Progress",
+      "parent": "hud_panel",
+      "w": 324,
+      "h": 14,
+      "progress": 0.84,
+      "fill_rgba": "#182438FF",
+      "border_rgba": "#38D0FFFF",
+      "text_rgba": "#38D0FFFF"
+    }
+  ]
+}

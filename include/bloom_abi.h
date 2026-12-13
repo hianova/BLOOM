@@ -525,6 +525,38 @@ static inline float bloom_eval_gerstner_wave(float wx, float wz, float t, float 
     return y;
 }
 
+typedef struct {
+    float light_vp[16];  /* 64 B: column-major ortho light view-proj matrix */
+    float bias;          /*  4 B: constant depth bias */
+    float normal_bias;   /*  4 B: world normal offset bias */
+    float inv_res;       /*  4 B: 1.0f / shadow_res */
+    float strength;      /*  4 B: shadow darkening [0..1] */
+} BloomShadowUniforms;
+BLOOM_STATIC_ASSERT(sizeof(BloomShadowUniforms) == 80, "BloomShadowUniforms must be 80 bytes");
+
+typedef struct {
+    float    pos[3];     /* 12 B */
+    float    life;       /*  4 B: <= 0 dead */
+    float    vel[3];     /* 12 B */
+    float    max_life;   /*  4 B */
+    float    size_start; /*  4 B */
+    float    size_end;   /*  4 B */
+    uint32_t rgba_start; /*  4 B */
+    uint32_t rgba_end;   /*  4 B */
+} BloomParticle48;
+BLOOM_STATIC_ASSERT(sizeof(BloomParticle48) == 48, "BloomParticle48 must be 48 bytes");
+
+typedef struct {
+    float    dt;             /*  4 B */
+    float    gravity;        /*  4 B */
+    float    drag;           /*  4 B */
+    float    emissive_boost; /*  4 B */
+    uint32_t max_particles;  /*  4 B */
+    uint32_t flags;          /*  4 B: bit0=additive, bit1=hdr */
+    uint32_t pad[2];         /*  8 B */
+} BloomVfxParams;
+BLOOM_STATIC_ASSERT(sizeof(BloomVfxParams) == 32, "BloomVfxParams must be 32 bytes");
+
 #ifdef __cplusplus
 }
 #endif

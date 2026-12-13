@@ -35,7 +35,46 @@ typedef struct {
     uint32_t vrs_phys_h;
     float    vrs_pixel_ratio;
     bool     postfx_active;
+    bool     shadow_active;
+    uint32_t shadow_res;
+    uint32_t vfx_active_count;
 } BloomGpuStats;
+
+/** Opt-in Directional Shadow Map (PCF 3x3) Configuration. Default disabled (0.000 ms overhead). */
+typedef struct {
+    bool     enabled;
+    uint32_t resolution;   /* Shadow map dimension in px (e.g. 1024 or 2048; default 1024) */
+    float    ortho_extent; /* Full orthographic box width around focus (default 14.0) */
+    float    bias;         /* Constant depth bias (default 0.0020) */
+    float    normal_bias;  /* Normal offset bias in world units (default 0.025) */
+    float    strength;     /* Shadow darkening [0..1] (default 0.72) */
+    float    focus[3];     /* World-space shadow frustum center (default {0, 0, 0}) */
+} BloomShadowConfig;
+
+static inline BloomShadowConfig bloom_shadow_default_config(void) {
+    BloomShadowConfig cfg = {false, 1024u, 14.0f, 0.0020f, 0.025f, 0.72f, {0.0f, 0.0f, 0.0f}};
+    return cfg;
+}
+
+/** Burst emission descriptor for opt-in GPU compute + instanced billboard particles. */
+typedef struct {
+    float    pos[3];
+    float    vel[3];
+    float    spread;         /* Cone velocity jitter radius */
+    float    speed_min;
+    float    speed_max;
+    float    life_min;
+    float    life_max;
+    float    size_start;
+    float    size_end;
+    uint32_t rgba_start;
+    uint32_t rgba_end;
+    uint32_t count;          /* Particle count clamped to ring capacity */
+    float    gravity;        /* Y acceleration (e.g. -6.0f) */
+    float    drag;           /* Linear drag (e.g. 1.2f) */
+    float    emissive_boost; /* HDR intensity multiplier (e.g. 2.5f) */
+    bool     additive;       /* Additive sparks vs alpha-blended smoke/dust */
+} BloomVfxBurstDesc;
 
 /**
  * Opt-in HDR + Separable Bloom + Vignette Post-Processing Configuration.
@@ -149,6 +188,16 @@ void bloom_gpu_set_postfx(BloomGpu *gpu, const BloomPostFxConfig *cfg);
 
 /** Retrieve current Post-Processing configuration. */
 BloomPostFxConfig bloom_gpu_get_postfx(const BloomGpu *gpu);
+
+/** Configure opt-in Directional Shadow Map pass (PCF 3x3). */
+void bloom_gpu_set_shadow(BloomGpu *gpu, const BloomShadowConfig *cfg);
+BloomShadowConfig bloom_gpu_get_shadow(const BloomGpu *gpu);
+
+/** Opt-in GPU Particle VFX ring (0.000 ms overhead when active count == 0). */
+void bloom_gpu_vfx_emit_burst(BloomGpu *gpu, const BloomVfxBurstDesc *desc);
+void bloom_gpu_vfx_step(BloomGpu *gpu, float dt_sec);
+void bloom_gpu_vfx_clear(BloomGpu *gpu);
+uint32_t bloom_gpu_vfx_active_count(const BloomGpu *gpu);
 
 #ifdef __cplusplus
 }

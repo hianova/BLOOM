@@ -28,6 +28,10 @@ def BOBJ_HEADER_BYTES : Nat := 24
 def BLMW_HEADER_BYTES : Nat := 8
 def ENV64_BYTES : Nat := 64
 def POSTFX_PARAMS_BYTES : Nat := 32
+def SHADOW_UNIFORMS80_BYTES : Nat := 80
+def PARTICLE48_BYTES : Nat := 48
+def VFX_PARAMS32_BYTES : Nat := 32
+def VFX_MAX_PARTICLES : Nat := 4096
 
 def HANDLE_IDX_MOD : Nat := 1048576
 def HANDLE_GEN_MOD : Nat := 4096
@@ -381,5 +385,29 @@ theorem meshlet_partition_within_cluster_caps (v t : Nat)
     v ≤ 64 ∧ t ≤ 96 := by
   unfold CLUSTER_VTX CLUSTER_TRI at *
   omega
+
+/-! ## 5. Stage 1/2 Shadow Map & GPU Particle VFX Layout Invariants -/
+
+theorem stage2_shadow_and_vfx_16byte_aligned (k : Nat) :
+    (k * SHADOW_UNIFORMS80_BYTES) % 16 = 0 ∧
+    (k * PARTICLE48_BYTES) % 16 = 0 ∧
+    (k * VFX_PARAMS32_BYTES) % 16 = 0 := by
+  unfold SHADOW_UNIFORMS80_BYTES PARTICLE48_BYTES VFX_PARAMS32_BYTES
+  omega
+
+def clampShadowRes (res : Nat) : Nat :=
+  if res < 256 then 256 else if res > 4096 then 4096 else res
+
+theorem clampShadowRes_bounds (res : Nat) :
+    256 ≤ clampShadowRes res ∧ clampShadowRes res ≤ 4096 := by
+  unfold clampShadowRes
+  split
+  · omega
+  · split <;> omega
+
+theorem vfx_ring_slot_bounded (cursor : Nat) :
+    cursor % VFX_MAX_PARTICLES < VFX_MAX_PARTICLES := by
+  unfold VFX_MAX_PARTICLES
+  exact Nat.mod_lt cursor (by decide)
 
 end BloomInvariants

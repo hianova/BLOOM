@@ -26,6 +26,7 @@ static const BloomCliTarget kKnownTargets[] = {
     {"test_bloom_vrs",        "test", "Foveated VRS (MTLRasterizationRateMap) quality & timing suite"},
     {"test_bloom_stream_gpu", "test", "Open-world 10k+ instance chunk streaming + 4K VRS GPU test"},
     {"test_bloom_v3",         "test", "MeshBuilder, Environment, PostFX, VtxMat & live mutator tests"},
+    {"test_bloom_stage12",    "test", "Stage 1/2 Shadow, GPU VFX, Audio & .bscene.json script render tests"},
     {"bloom_studio_demo",     "demo", "Native Retina Cocoa + Metal 3 Studio Demo (supports --headless-frames)"},
     {"bloom_deep_sea_demo",   "demo", "Deep-Sea underwater PBR + PostFX interactive demo"},
 };
@@ -73,6 +74,8 @@ static void print_usage(const char *argv0) {
         "  status                 Report build directory artifacts and runtime Metal readiness\n"
         "  targets                List discoverable build/test/demo targets\n"
         "  selftest               Run integrated C17 + Metal 3 headless render/grounding selftest\n"
+        "  render <scene.json>    Headless offline render to PPM / MP4 / WAV / Grounded QA JSON\n"
+        "  preview <scene.json>   Interactive Cocoa + Metal 3 hot-reload preview window\n"
         "  run <target> [args...] Execute a discovered test/demo binary in the build directory\n",
         prog);
 }
@@ -323,6 +326,88 @@ static int cmd_run(int argc, char **argv) {
     return 1;
 }
 
+static uint32_t parse_u32_clamped(const char *s, uint32_t def_val, uint32_t lo, uint32_t hi) {
+    if (!s || !s[0]) return def_val;
+    char *endp = NULL;
+    unsigned long v = strtoul(s, &endp, 10);
+    if (!endp || *endp != '\0') return def_val;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return (uint32_t)v;
+}
+
+static int cmd_render(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: bloom render <scene.bscene.json> [--width W] [--height H] [--frames N] [--fps F]\n"
+                "                    [--out-ppm P] [--out-mp4 M] [--out-grounded J] [--out-wav W]\n");
+        return 2;
+    }
+    const char *json_path = argv[0];
+    BloomScriptRenderOpts opts = {0};
+    opts.width = 1280u;
+    opts.height = 720u;
+    opts.frames = 1u;
+    opts.fps = 30u;
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
+            opts.width = parse_u32_clamped(argv[++i], 1280u, 64u, 7680u);
+        } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
+            opts.height = parse_u32_clamped(argv[++i], 720u, 64u, 4320u);
+        } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+            opts.frames = parse_u32_clamped(argv[++i], 1u, 1u, 18000u);
+        } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
+            opts.fps = parse_u32_clamped(argv[++i], 30u, 1u, 120u);
+        } else if (strcmp(argv[i], "--out-ppm") == 0 && i + 1 < argc) {
+            opts.out_ppm = argv[++i];
+        } else if (strcmp(argv[i], "--out-mp4") == 0 && i + 1 < argc) {
+            opts.out_mp4 = argv[++i];
+        } else if (strcmp(argv[i], "--out-grounded") == 0 && i + 1 < argc) {
+            opts.out_grounded_json = argv[++i];
+        } else if (strcmp(argv[i], "--out-wav") == 0 && i + 1 < argc) {
+            opts.out_wav = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown or incomplete render option: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    BloomScriptRenderStats st = {0};
+    if (!bloom_script_render_file(json_path, &opts, &st)) {
+        fprintf(stderr, "[BLOOM render] Failed for '%s'\n", json_path);
+        return 1;
+    }
+
+    printf("BLOOM RENDER OK: frames=%u chk=[0x%08x->0x%08x] mean_gpu_ms=%.3f "
+           "shadow=%s postfx=%s visible=%u occluded_ui=%u audio_ev=%u rms=%.4f\n",
+           st.frames_rendered, st.first_checksum, st.last_checksum, st.mean_gpu_ms,
+           st.shadow_active ? "on" : "off", st.postfx_active ? "on" : "off",
+           st.visible_entities, st.occluded_ui_count, st.audio_events, st.audio_peak_rms);
+    return 0;
+}
+
+static int cmd_preview(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr, "Usage: bloom preview <scene.bscene.json> [--width W] [--height H]\n");
+        return 2;
+    }
+    const char *json_path = argv[0];
+    uint32_t width = 1280u;
+    uint32_t height = 720u;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
+            width = parse_u32_clamped(argv[++i], 1280u, 64u, 7680u);
+        } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
+            height = parse_u32_clamped(argv[++i], 720u, 64u, 4320u);
+        } else {
+            fprintf(stderr, "Unknown or incomplete preview option: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    return bloom_script_preview_file(json_path, width, height);
+}
+
 int main(int argc, char **argv) {
     if (argc <= 1) {
         print_usage(argv[0]);
@@ -348,6 +433,12 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "selftest") == 0) {
         return cmd_selftest();
+    }
+    if (strcmp(cmd, "render") == 0) {
+        return cmd_render(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "preview") == 0) {
+        return cmd_preview(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "run") == 0) {
         return cmd_run(argc - 2, argv + 2);

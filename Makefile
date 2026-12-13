@@ -9,13 +9,13 @@ AUDITOR ?= $(shell command -v auditor || echo $(HOME)/.local/bin/auditor)
 CFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -Iinclude
 OBJCFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude
 CXXFLAGS = -std=c++17 -ObjC++ -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude
-FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework CoreText -framework CoreGraphics -framework Foundation -framework IOSurface
+FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework CoreText -framework CoreGraphics -framework Foundation -framework IOSurface -framework AudioToolbox
 
 BUILD_DIR = build
 LEAN_DIR = $(BUILD_DIR)/lean
 LEAN_MOD = $(LEAN_DIR)/BloomInvariants.olean
-CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o
-MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o
+CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o
+MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o $(BUILD_DIR)/bloom_script_mac.o
 EMBED_HDR = $(BUILD_DIR)/bloom_embedded_shaders.h
 LIB_BLOOM = $(BUILD_DIR)/libbloom.a
 
@@ -26,6 +26,7 @@ BIN_M2_TEST = $(BUILD_DIR)/test_bloom_m2
 BIN_VRS_TEST = $(BUILD_DIR)/test_bloom_vrs
 BIN_STREAM_TEST = $(BUILD_DIR)/test_bloom_stream_gpu
 BIN_V3_TEST = $(BUILD_DIR)/test_bloom_v3
+BIN_STAGE12_TEST = $(BUILD_DIR)/test_bloom_stage12
 BIN_DEMO = $(BUILD_DIR)/bloom_studio_demo
 BIN_DEEP_SEA = $(BUILD_DIR)/bloom_deep_sea_demo
 BIN_CLI = $(BUILD_DIR)/bloom
@@ -36,7 +37,7 @@ BIN_A2UI_SWAP = $(BUILD_DIR)/a2ui_bloom_swap
 
 .PHONY: all lib cli test test-core gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
+all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
@@ -86,6 +87,10 @@ $(BUILD_DIR)/bloom_mesh_builder.o: src/bloom_mesh_builder.c include/bloom_mesh_b
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/bloom_audio_mac.o: src/bloom_audio_mac.c include/bloom_audio.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/bloom_atlas_mac.o: src/bloom_atlas_mac.m include/bloom_atlas.h include/bloom_scene.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) -c $< -o $@
@@ -99,6 +104,10 @@ $(BUILD_DIR)/bloom_vision_mac.o: src/bloom_vision_mac.mm include/bloom_vision.h 
 	$(CXX) $(CXXFLAGS) -I$(BUILD_DIR) -c $< -o $@
 
 $(BUILD_DIR)/bloom_host_mac.o: src/bloom_host_mac.mm include/bloom_host.h include/bloom_gpu.h include/bloom_scene.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bloom_script_mac.o: src/bloom_script_mac.mm include/bloom_script.h include/bloom_audio.h include/bloom_gpu.h include/bloom_host.h include/bloom_scene.h include/bloom_sdk.h include/bloom_mesh_builder.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -129,6 +138,10 @@ $(BIN_STREAM_TEST): tests/test_bloom_stream_gpu.mm include/bloom.h $(LIB_BLOOM) 
 $(BIN_V3_TEST): tests/test_bloom_v3.mm include/bloom.h $(LIB_BLOOM) Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) tests/test_bloom_v3.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $@
+
+$(BIN_STAGE12_TEST): tests/test_bloom_stage12.mm include/bloom.h $(LIB_BLOOM) Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) tests/test_bloom_stage12.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $@
 
 $(BIN_DEMO): examples/bloom_studio_demo.mm $(LIB_BLOOM) Makefile
 	@mkdir -p $(BUILD_DIR)
@@ -172,6 +185,7 @@ test: all
 	$(BIN_VRS_TEST)
 	$(BIN_STREAM_TEST)
 	$(BIN_V3_TEST)
+	$(BIN_STAGE12_TEST)
 	$(BIN_CLI) --help >/dev/null
 	$(BIN_CLI) info >/dev/null
 	$(BIN_CLI) status >/dev/null

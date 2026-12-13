@@ -16,5 +16,7 @@
 #include "bloom_stream.h"
 #include "bloom_wire.h"
 #include "bloom_mesh_builder.h"
+#include "bloom_audio.h"
+#include "bloom_script.h"
 
 #endif /* BLOOM_UMBRELLA_H */

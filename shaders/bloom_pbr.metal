@@ -55,9 +55,44 @@ struct BloomEnvironment {
     packed_float3 fog_color; float env_intensity;
 };
 
+struct BloomShadowUniforms {
+    float4 col0;
+    float4 col1;
+    float4 col2;
+    float4 col3;
+    float bias;
+    float normal_bias;
+    float inv_res;
+    float strength;
+};
+
 static_assert(sizeof(BloomMaterial32) == 32, "MSL BloomMaterial32");
 static_assert(sizeof(BloomLight32) == 32, "MSL BloomLight32");
 static_assert(sizeof(BloomEnvironment) == 64, "MSL BloomEnvironment");
+static_assert(sizeof(BloomShadowUniforms) == 80, "MSL BloomShadowUniforms");
+
+inline float sample_dir_shadow_pcf3x3(float3 wp, float3 N, constant BloomShadowUniforms &sh,
+                                      depth2d<float, access::sample> shadow_tex) {
+    float3 p = wp + N * sh.normal_bias;
+    float4 clip = sh.col0 * p.x + sh.col1 * p.y + sh.col2 * p.z + sh.col3;
+    float inv_w = (abs(clip.w) > 1e-5f) ? (1.0f / clip.w) : 1.0f;
+    float3 ndc = clip.xyz * inv_w;
+    float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    if (uv.x <= 0.001f || uv.x >= 0.999f || uv.y <= 0.001f || uv.y >= 0.999f ||
+        ndc.z <= 0.0f || ndc.z >= 1.0f) {
+        return 1.0f;
+    }
+    constexpr sampler s_sh(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less_equal);
+    float ref_z = clamp(ndc.z - sh.bias, 0.0f, 0.99999f);
+    float acc = 0.0f;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            float2 off = float2(float(dx), float(dy)) * sh.inv_res;
+            acc += shadow_tex.sample_compare(s_sh, uv + off, ref_z);
+        }
+    }
+    return acc * (1.0f / 9.0f);
+}
 
 inline float3 rotate_quat(float4 q, float3 v) {
     float3 t = 2.0f * cross(q.xyz, v);
@@ -190,7 +225,9 @@ fragment half4 f_meshlet_pbr(PbrFragIn in [[stage_in]],
                              constant uint4 &light_meta [[buffer(2)]],
                              constant BloomFrameUniforms &u [[buffer(3)]],
                              constant BloomEnvironment &env [[buffer(4)]],
-                             texture2d_array<half, access::sample> tex_arr [[texture(0)]]) {
+                             constant BloomShadowUniforms &sh [[buffer(5)]],
+                             texture2d_array<half, access::sample> tex_arr [[texture(0)]],
+                             depth2d<float, access::sample> shadow_tex [[texture(1)]]) {
     BloomMaterial32 mat = materials[in.mat_id];
     constexpr sampler s_pbr(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
     float2 uv = in.uv * float2(mat.uv_tile_u > 0u ? float(mat.uv_tile_u) / 256.0f : 1.0f,
@@ -232,6 +269,9 @@ fragment half4 f_meshlet_pbr(PbrFragIn in [[stage_in]],
         float3 F0 = mix(float3(0.04f), albedo, metal);
         float a2 = rough * rough * rough * rough;
         float3 Lo = float3(0.0f);
+        float dir_vis = ((light_meta.y & 2u) != 0u)
+            ? mix(1.0f, sample_dir_shadow_pcf3x3(in.wp, N, sh, shadow_tex), clamp(sh.strength, 0.0f, 1.0f))
+            : 1.0f;
         uint lcnt = min(light_meta.x, 16u);
         for (uint li = 0u; li < lcnt; ++li) {
             BloomLight32 lt = lights[li];
@@ -239,6 +279,7 @@ fragment half4 f_meshlet_pbr(PbrFragIn in [[stage_in]],
             float att = lt.intensity;
             if (lt.kind == 0u) {
                 L = normalize(-float3(lt.pos_or_dir));
+                att *= dir_vis;
             } else {
                 float3 to_l = float3(lt.pos_or_dir) - in.wp;
                 float dist = length(to_l);
