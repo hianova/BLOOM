@@ -1,4 +1,4 @@
-export PATH := $(HOME)/.elan/bin:$(HOME)/.local/bin:/opt/homebrew/bin:/usr/local/bin:$(PATH)
+export PATH := $(HOME)/.elan/bin:$(HOME)/.mozbuild/clang/bin:/opt/homebrew/opt/llvm/bin:$(HOME)/.local/bin:/opt/homebrew/bin:/usr/local/bin:$(PATH)
 
 CC ?= clang
 CXX ?= clang++
@@ -34,14 +34,34 @@ BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 BIN_A2UI_SWAP = $(BUILD_DIR)/a2ui_bloom_swap
+WASM_CORE = $(BUILD_DIR)/bloom_core.wasm
+WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/bloom_scene.c src/bloom_camera.c src/bloom_mesh_builder.c src/bloom_ui_kit.c src/bloom_gesture.c
+WASM_INCS = -DBLOOM_WASM_FREESTANDING -Iweb/wasm_sysroot -Iinclude
+WASM_FLAGS = --target=wasm32 -O3 -std=c17 -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror $(WASM_INCS) -Wl,--no-entry -Wl,--export-all -Wl,-z,stack-size=65536
 
-.PHONY: all lib cli test test-core gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
+.PHONY: all lib cli wasm gate-wgpu test test-core gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
 
 all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
 cli: $(BIN_CLI)
+
+wasm: $(WASM_CORE)
+
+$(WASM_CORE): $(WASM_SRCS) web/wasm_sysroot/*.h include/*.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(WASM_FLAGS) $(WASM_SRCS) -o $@
+
+gate-wgpu: $(WASM_CORE) shaders/wgsl/*.wgsl web/bloom_wgpu.mjs tests/test_bloom_wgpu.mjs
+	@echo "=== Stage 3 WebGPU + WASM Verification (naga + auditor gpu + Chrome Metal-3 WebGPU) ==="
+	@mkdir -p $(BUILD_DIR)
+	@test -s $(BUILD_DIR)/imported_sample.bobc || ( \
+		python3 tools/bloom_import.py emit-sample-glb $(BUILD_DIR)/sample_mesh.glb && \
+		python3 tools/bloom_import.py import --glb $(BUILD_DIR)/sample_mesh.glb --format bobc --out $(BUILD_DIR)/imported_sample.bobc )
+	@for f in shaders/wgsl/*.wgsl; do n=$$(wc -l < "$$f" | tr -d ' '); echo "  $$f: $$n lines"; test $$n -le 400; naga "$$f" || exit 1; done
+	$(AUDITOR) gpu shaders/wgsl --strict
+	node tests/test_bloom_wgpu.mjs
 
 $(EMBED_HDR): tools/embed_shaders.py shaders/*.metal Makefile
 	@mkdir -p $(BUILD_DIR)
@@ -242,7 +262,7 @@ design-verify:
 audit:
 	$(AUDITOR) scan -C . --bugs --strict
 
-verify: gate-ci gate-lean design-verify audit
+verify: gate-ci gate-wgpu gate-lean design-verify audit
 	@echo "BLOOM_VERIFY_ALL_PASS"
 
 demo: $(BIN_DEMO)

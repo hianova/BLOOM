@@ -32,6 +32,10 @@ def SHADOW_UNIFORMS80_BYTES : Nat := 80
 def PARTICLE48_BYTES : Nat := 48
 def VFX_PARAMS32_BYTES : Nat := 32
 def VFX_MAX_PARTICLES : Nat := 4096
+def FRAME_UNIFORMS80_BYTES : Nat := 80
+def MATERIAL32_BYTES : Nat := 32
+def LIGHT32_BYTES : Nat := 32
+def QUAD32_BYTES : Nat := 32
 
 def HANDLE_IDX_MOD : Nat := 1048576
 def HANDLE_GEN_MOD : Nat := 4096
@@ -409,5 +413,23 @@ theorem vfx_ring_slot_bounded (cursor : Nat) :
     cursor % VFX_MAX_PARTICLES < VFX_MAX_PARTICLES := by
   unfold VFX_MAX_PARTICLES
   exact Nat.mod_lt cursor (by decide)
+
+/-! ## 6. Stage 3 WebGPU / WGSL ABI Layout Invariants -/
+
+theorem wgsl_uniform_buffers_16byte_aligned (k : Nat) :
+    (k * FRAME_UNIFORMS80_BYTES) % 16 = 0 ∧
+    (k * ENV64_BYTES) % 16 = 0 := by
+  unfold FRAME_UNIFORMS80_BYTES ENV64_BYTES
+  omega
+
+theorem wgsl_storage_word_packed :
+    VTX12_BYTES % 4 = 0 ∧
+    MESHLET_HDR32_BYTES % 4 = 0 ∧
+    OBJ_STATE48_BYTES % 4 = 0 ∧
+    MATERIAL32_BYTES % 4 = 0 ∧
+    LIGHT32_BYTES % 4 = 0 ∧
+    QUAD32_BYTES % 4 = 0 := by
+  unfold VTX12_BYTES MESHLET_HDR32_BYTES OBJ_STATE48_BYTES MATERIAL32_BYTES LIGHT32_BYTES QUAD32_BYTES
+  omega
 
 end BloomInvariants
