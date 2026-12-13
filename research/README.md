@@ -9,7 +9,7 @@
 所有數據皆實測於本機 **`Apple M1` (`7-core GPU`, `4P+4E`, `8 GB UMA`, `128 B cache line`, `16 KB page`, `Metal 4`)**，零 `FLOW` / `SDL3` / 外部資產依賴。
 
 ```bash
-make -C /path/to/user/Documents/BLOOM/research/probes clean && make -C /path/to/user/Documents/BLOOM/research/probes run-all
+make -C research/probes run-all
 ```
 
 | 文件 / 檔案 | 主題與核心實測結論 |

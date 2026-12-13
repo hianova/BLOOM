@@ -45,4 +45,4 @@ make gate-conformance   # Downloads upstream assets into gitignored build/confor
 - **Google A2UI Protocol Swap (`conformance/a2ui_bloom_swap.mm` + `conformance/a2ui_sample.jsonl`)**: Streams declarative A2UI JSONL (`surfaceUpdate`, `dataModelUpdate`, `beginRendering`, `deleteSurface`) via flat adjacency list lookup and strict Component Catalog allowlisting (`RawScript` rejected) onto `bloom_ui_kit.h` + `libbloom.a`, verifies GPU occlusion-aware anchoring (`confirm_btn` `11,428 px`) & `userAction` roundtrip, and sustains 300 dynamic rebuild+render frames at `med = 0.506 ms`, `p99 = 0.533 ms` (`make a2ui-swap`).
 
 - **Silicon, Architecture & Ecosystem Research**: [`research/README.md`](research/README.md) (`01`–`11`: M1 limits, GPUI comparison, Tri-Layer SSOT, 3D Constraint-Native SSOT, `../INFO` Hutter MDL format density proofs, frontend/3D package inventory, and Embodied UI SDK / Pixel Grounding M1 benchmarks).
-- **Consumer Boundary**: [`consumer-host/include/ge_host_if.h`](file://consumer-host/include/ge_host_if.h).
+- **Consumer Boundary**: Stable C ABI host contract (`ge_host_if.h`, decoupled across repo boundaries).

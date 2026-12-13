@@ -3,7 +3,7 @@
 > 本研究報告透過原生 Apple M1 Metal 探針（[`probes/embodied_grounding_bench.mm`](./probes/embodied_grounding_bench.mm)，結果存於 `build/embodied_grounding_results.json`），實測驗證 **統一 Pixel-Render 物件四元組模型**、**4K UI + 3D Occlusion-Aware Grounding 架構決選**，以及 **GPU Analysis-by-Synthesis 視覺 6-DoF 定位與多模板辨識**。
 
 ```bash
-make -C /path/to/user/Documents/BLOOM/research/probes run-ground
+make -C research/probes run-ground
 ```
 
 ---

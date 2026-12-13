@@ -1,7 +1,7 @@
 # BLOOM vNext 3D 物件本體研究：Constraint-Native 3D Object SSOT（Apple M1 實測驗證）
 
-> **研究動機（延續 [05_architecture_synthesis.md](file:///path/to/user/Documents/BLOOM/research/05_architecture_synthesis.md) 決策 #3 討論）**：  
-> 當 [07_svg_ssot_fusion.md](file:///path/to/user/Documents/BLOOM/research/07_svg_ssot_fusion.md) 把 2D UI 拆解為「`init` 編譯期不可變藍圖 + `fnv1a64(id)` 狀態與 20–32 B Refetch 熱流」並實證 4K 12,000 字元僅需 ~1 ms 後，3D 主場景的真正瓶頸已不再只是硬體 API，而是 **「業界 3D 物件規範（glTF / FBX / UE-style `64 B Vertex + 512 B Bone Rig`）把大量可凍結於 `init` 的幾何拓撲、法線空間與約束定義，每一幀重複當成動態串流重算」**。  
+> **研究動機（延續 [05_architecture_synthesis.md](./05_architecture_synthesis.md) 決策 #3 討論）**：  
+> 當 [07_svg_ssot_fusion.md](./07_svg_ssot_fusion.md) 把 2D UI 拆解為「`init` 編譯期不可變藍圖 + `fnv1a64(id)` 狀態與 20–32 B Refetch 熱流」並實證 4K 12,000 字元僅需 ~1 ms 後，3D 主場景的真正瓶頸已不再只是硬體 API，而是 **「業界 3D 物件規範（glTF / FBX / UE-style `64 B Vertex + 512 B Bone Rig`）把大量可凍結於 `init` 的幾何拓撲、法線空間與約束定義，每一幀重複當成動態串流重算」**。  
 > 若把 `FLOW` 已驗證的物理哲學映射到圖形側：**準確的物件本體只在 `init`（匯入 / 烘焙 / 拓撲鎖定）階段發生一次；執行期（Runtime）只在約束投影空間內傳輸低維度狀態變換**，才能同時保住可視化相容性（`.glb` 匯入 + SDF 參數原語）與 M1 統一記憶體 / SLC 物理極限。
 
 ---
@@ -41,7 +41,7 @@ flowchart LR
 
 ## §2 Dual-Track 3D Object SSOT 二進位規格
 
-所有結構定義與實測驅動皆位於零耦合探針 [object_ssot_bench.mm](file:///path/to/user/Documents/BLOOM/research/probes/object_ssot_bench.mm)：
+所有結構定義與實測驅動皆位於零耦合探針 [`probes/object_ssot_bench.mm`](./probes/object_ssot_bench.mm)：
 
 - **Track A 靜態資產端（`init` 烘焙一次，駐留 `MTLStorageModePrivate`）**：
   - `BloomVtx12` (**12 B**)：`pos_unorm16[3]` (`6 B`, 局部 `[-1.5, +1.5]` 量化精度達 `0.00004 m`) + `oct_norm[2]` (`2 B`, 八面體法線) + `uv_u8[2]` (`2 B`) + `joint_id` (`1 B`) + `mat_id` (`1 B`)。

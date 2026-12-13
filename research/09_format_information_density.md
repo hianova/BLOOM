@@ -2,18 +2,18 @@
 
 > **實驗緣起（回應格式相容與資訊密度抉擇）**：  
 > 當底層 GPU 執行態結構（`BloomVtx12` + `BloomObjectState48` + `Tight-Proxy` + `Refetch20B`）已確定能將 4K 混合幀壓在 `0.959 ms` 後，上層 SSOT 文件格式究竟該選 **XML (`3A <bloom-obj>`)**、**SVG 合流 (`3B <svg><b:scene>`)**，還是 **純二進位 (`3C BOBR Row / BOBC Columnar`)**？連帶問題是：**以 XML 為本體的 W3C SVG 本身是否真的適合當作核心 SSOT，還是應退位為可選匯入器？**  
-> 本章完整實作這 **5 套 3D+HUD 格式**（含 `baseline_glb64` 與單檔 Base64 `3a_xml_b64`）及 **3 套獨立 2D HUD 格式**，以 **128-bit 語意 Digest** 與 [`INFO`](file:///path/to/user/Documents/INFO/README.md) 獨立零堆積驗證器（`eval-bpb`、`compress` + `info_decomp` SHA-256、`eval-mdl-group`、`ncd`）給出無可爭議的資訊論實證結論。
+> 本章完整實作這 **5 套 3D+HUD 格式**（含 `baseline_glb64` 與單檔 Base64 `3a_xml_b64`）及 **3 套獨立 2D HUD 格式**，以 **128-bit 語意 Digest** 與 [`INFO`](../../INFO/README.md) 獨立零堆積驗證器（`eval-bpb`、`compress` + `info_decomp` SHA-256、`eval-mdl-group`、`ncd`）給出無可爭議的資訊論實證結論。
 
 ---
 
 ## §1 評測方法與實作規格（Zero-Lossy 128-bit & SHA-256 雙重鎖定）
 
-實作與評測管線位於 [format_ssot_bench.cpp](file:///path/to/user/Documents/BLOOM/research/probes/format_ssot_bench.cpp) 與 [run_format_info_eval.py](file:///path/to/user/Documents/BLOOM/research/probes/run_format_info_eval.py)（完整 JSON 見 [format_info_results.json](file:///path/to/user/Documents/BLOOM/research/build/format_info_results.json)）：
+實作與評測管線位於 [`probes/format_ssot_bench.cpp`](./probes/format_ssot_bench.cpp) 與 [`probes/run_format_info_eval.py`](./probes/run_format_info_eval.py)（完整 JSON 見 [`build/format_info_results.json`](./build/format_info_results.json)）：
 
 1. **所有格式表徵完全等價的語意 IR (`BloomSceneIR`)**：包含模板 Meshlet 幾何（`BloomMeshletHeader32` + `BloomVtx12` + `local_idx`）、`ObjectNode`（`BloomObjectState48` + `ConstraintSpec` 關節範圍）、`AnalyticNode`（`BloomAnalyticPrim32`）與綁定 3D DOF 的 `HudNode`。每種格式均分別輸出 **`[full]`（含全部網格幾何）** 與 **`[scene]`（僅含場景物件、約束、解析原語與 2D HUD）**，避免大塊頂點陣列稀釋語法層本身的結構稅。
 2. **雙重數學無損驗證**：
    - **C++17 語意層**：每一份編碼輸出皆即時解碼還原並計算 128-bit `ir_digest` / `hud_digest`，全部 **`100% PASS`**（含 `baseline_glb64` 反向重新量化與 XML 浮點精確往返）。
-   - **Ring-0 二進位層**：所有檔案皆送入 `/path/to/user/Documents/INFO/build/info compress` 產生 `.inf` (`INF1`) 並以獨立零堆積 `/path/to/user/Documents/INFO/build/info_decomp` 解壓後比對 **SHA-256**，全部 **`100% PASS`**。
+   - **Ring-0 二進位層**：所有檔案皆送入 `../INFO/build/info compress` 產生 `.inf` (`INF1`) 並以獨立零堆積 `../INFO/build/info_decomp` 解壓後比對 **SHA-256**，全部 **`100% PASS`**。
 3. **兩個必須同時檢視的資訊論指標**：
    - **Intrinsic Packing Density ($\eta = \text{bpb} / 8 \times 100\%$)**：原始位元組中「不可被 Hutter 預測的真實資訊」比例，越低代表冗餘/樣板雜訊越多（例如 W3C SVG HUD 僅 **`6.2%`**）。
    - **Total Algorithmic MDL ($L_{\text{INF1}}$)**：編碼整個等價語意所需的真實壓縮後總位元組（近似 Kolmogorov 複雜度）。兩者併用可避開「亂排或混雜欄位雖有高 `bpb` 卻多佔總 MDL 位元組」的錯覺（印證 `Info.ProofMDL.infp_container_beats_flat_ast` 定理）。

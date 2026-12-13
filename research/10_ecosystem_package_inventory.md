@@ -1,6 +1,6 @@
 # 10｜前端框架與遊戲／3D 引擎全域盤點暨 BLOOM 必要套件清單
 
-> 本文件將主流前端 UI 框架與遊戲／3D 引擎拆解為正交子系統，逐項對照 **BLOOM vNext Milestone 1** 的已實作能力（[`bloom_abi.h`](../include/bloom_abi.h)、[`bloom_scene.h`](../include/bloom_scene.h)、[`bloom_gpu.h`](../include/bloom_gpu.h)、[`bloom_atlas.h`](../include/bloom_atlas.h)、[`bloom_host.h`](../include/bloom_host.h)、[`bloom_core.metal`](../shaders/bloom_core.metal)、[`bloom_import.py`](../tools/bloom_import.py)）與消費者邊界（[`ge_host_if.h`](file://consumer-host/include/ge_host_if.h)），定義出一套**不重複造輪、不陷入 v9 Megashader 膨脹、嚴守 7 Hardware CI Gates** 的官方必要套件邊界與開發順序。
+> 本文件將主流前端 UI 框架與遊戲／3D 引擎拆解為正交子系統，逐項對照 **BLOOM vNext Milestone 1** 的已實作能力（[`bloom_abi.h`](../include/bloom_abi.h)、[`bloom_scene.h`](../include/bloom_scene.h)、[`bloom_gpu.h`](../include/bloom_gpu.h)、[`bloom_atlas.h`](../include/bloom_atlas.h)、[`bloom_host.h`](../include/bloom_host.h)、[`bloom_core.metal`](../shaders/bloom_core.metal)、[`bloom_import.py`](../tools/bloom_import.py)）與消費者邊界（`ge_host_if.h`），定義出一套**不重複造輪、不陷入 v9 Megashader 膨脹、嚴守 7 Hardware CI Gates** 的官方必要套件邊界與開發順序。
 
 ---
 
@@ -30,7 +30,7 @@
 
 ## 2. BLOOM vNext Milestone 1 現況對照與缺口盤點表
 
-對照目標「**React Native + Three.js + 方便的物件與時序系統**（以及對接 [`ge_host_if.h`](file://consumer-host/include/ge_host_if.h) 遊戲執行階段）」之實際狀態：
+對照目標「**React Native + Three.js + 方便的物件與時序系統**（以及對接 `ge_host_if.h` 遊戲執行階段）」之實際狀態：
 
 | 能力維度 | BLOOM vNext Milestone 1 已實作現況 | 關鍵缺口（相較完整 App + Game/3D 產品） |
 | :--- | :--- | :--- |
@@ -44,7 +44,7 @@
 | **時序與動畫系統** | `BloomAnimTrack`（9 通道：`POS_X/Y/Z`, `ROT_Y`, `SCALE`, `DOF_0..2`, `CLIP_D`）、3 種緩動、`ONCE/REPEAT/PING_PONG`、Idle Zero-Submit。 | **缺完整四元數 (`ROT_XYZ` / SLERP)、不透明度/色彩軌、UI 屬性動畫（Spring UI layout transition）**；**缺動畫狀態機融合（Cross-fade）、關鍵幀曲線（Bezier）、序列事件回調 (Trigger Callbacks)**。 |
 | **3D 材質、光照與後處理** | **Track A** `BloomVtx12`（Compute Cull + Indirect Draw + HW `[[clip_distance]]` 半剖）與 **Track B** `BloomAnalyticPrim32`（球體 / 膠囊體 $O(1)$ Ray Proxy）、單一硬編方向光 + Rim 光。 | **無 PBR Metallic-Roughness 材質 (`BloomMaterial32`)、無 3D 法線/反照率/粗糙度貼圖、無 IBL 環境球或點光/聚光光源陣列**；**無陰影圖 (CSM)、無 4x MSAA、無 ACES Tonemap / Selection Outline / Skybox**。 |
 | **3D 互動與工具（Studio/Games）** | 固定鏡頭結構 [`BloomCamera`](../include/bloom_abi.h#L187-L194)（`pos, yaw, pitch, focal, near_z, far_z`）。 | **缺 Orbit/Fly/Follow 相機控制器（如對齊 `ge_host_camera_t` 的 `target + yaw/pitch/dist + trauma`）**；**缺 3D Raycast / GPU Object-ID 拾取、Transform Gizmo（平移/旋轉/縮放環）與內建 Debug Inspector UI**。 |
-| **跨平台、音訊與粒子** | Apple M1 原生 Cocoa `NSWindow` + Metal 3 Single-CB（`test_bloom_metal` `4K 1.075 ms / 930.2 fps`、`maxTG=1024`、`bloom_core.metal` `399` 行 + `9c7cc298` SIMD 合併原子）；另已於 M2 補齊 `bloom_pbr.metal` (`232` 行)、`bloom_sprite.metal` (`69` 行)、`bloom_grounding.metal` (`282` 行)、`bloom_vision.metal` (`276` 行)。 | **無 `bloom-gpu-wgpu` 與 Web(WASM)/Linux/Windows/iOS 宿主**；**無空間音訊消費器（對應 [`ge_host_audio_ev_t`](file://consumer-host/include/ge_host_if.h#L114-L119)）**；**無 Compute+Indirect GPU 粒子系統**。 |
+| **跨平台、音訊與粒子** | Apple M1 原生 Cocoa `NSWindow` + Metal 3 Single-CB（`test_bloom_metal` `4K 1.075 ms / 930.2 fps`、`maxTG=1024`、`bloom_core.metal` `399` 行 + `9c7cc298` SIMD 合併原子）；另已於 M2 補齊 `bloom_pbr.metal` (`232` 行)、`bloom_sprite.metal` (`69` 行)、`bloom_grounding.metal` (`282` 行)、`bloom_vision.metal` (`276` 行)。 | **無 `bloom-gpu-wgpu` 與 Web(WASM)/Linux/Windows/iOS 宿主**；**無空間音訊消費器（對應 `ge_host_audio_ev_t`）**；**無 Compute+Indirect GPU 粒子系統**。 |
 
 ---
 
@@ -73,7 +73,7 @@
 
 | 套件名稱 | 對標來源 | 建議尺寸與邊界 | 核心功能清單 |
 | :--- | :--- | :--- | :--- |
-| **`bloom-ui-kit` + `bloom-theme`** | Bootstrap / shadcn / React Native | C17/C++ 純上層元件庫（100% 編譯為既有 `QuadHot` / `ShadowHot` / `GlyphInst` / `SpriteInst`，**零新增 Shader / 零 Compute**） | **12 項基礎元件**：`TextInput / TextArea`（含選取反白與閃爍游標）、`Checkbox / Switch / Radio`、`Select / Dropdown`、`Tabs`、`Modal / Popover`（Z 層 Portal 與背景阻斷）、`ScrollView`（慣性與捲軸條）、`Table / TreeView`、`Toast / Tooltip`、`Progress / Badge`；內建一套開箱即用 Dark/Light Design Tokens 與狀態樣式表（`hover/active/focus/disabled`）並兼容 [`ge_host_ui_node_t`](file://consumer-host/include/ge_host_if.h#L105-L112)。 |
+| **`bloom-ui-kit` + `bloom-theme`** | Bootstrap / shadcn / React Native | C17/C++ 純上層元件庫（100% 編譯為既有 `QuadHot` / `ShadowHot` / `GlyphInst` / `SpriteInst`，**零新增 Shader / 零 Compute**） | **12 項基礎元件**：`TextInput / TextArea`（含選取反白與閃爍游標）、`Checkbox / Switch / Radio`、`Select / Dropdown`、`Tabs`、`Modal / Popover`（Z 層 Portal 與背景阻斷）、`ScrollView`（慣性與捲軸條）、`Table / TreeView`、`Toast / Tooltip`、`Progress / Badge`；內建一套開箱即用 Dark/Light Design Tokens 與狀態樣式表（`hover/active/focus/disabled`）並兼容 `ge_host_ui_node_t`。 |
 | **`bloom-pbr` + `bloom-tex`** | Three.js `MeshStandardMaterial` / Unity URP | **獨立專用 PSO + `Private+Opt` KTX2/ASTC Texture Array**（嚴守 `maxTG=1024`，與既有簡約 `f_obj_lit` 並存按需切換） | **`BloomMaterial32`**：Albedo / Normal / Metallic-Roughness / AO / Emissive 貼圖或純色常數、**預濾波 CubeMap/Octahedral IBL 環境光**、多光源清單（1 方向光 + $N$ 點光/聚光）。 |
 | **`bloom-camera` + `bloom-pick`** | Three.js `OrbitControls` & `Raycaster` / Cinemachine | 純數學 + 輕量 GPU Object-ID Pass / BVH 查詢 | **四類相機控制器**：`Orbit`（阻尼縮放平移）、`FirstPerson / Fly`、`Follow / Spring-Arm`、`Trauma Screen-Shake`（直接對應 `ge_host_camera_t` 的 `target/yaw/pitch/dist/trauma`）；**3D 拾取**：CPU Bounding-Sphere 射線 + GPU `R32Uint` 視埠一點回讀精準命中 `BloomHandle`。 |
 | **`bloom-gesture` + `bloom-a11y-agent`** | RN `Gesture Handler` / GPUI Keymap & Action / BLOOMA11y | Zero-alloc 狀態機 + JSON/Struct Snapshot | 完整手勢辨識（`Click/DoubleClick/LongPress/Drag/Pinch`）、宣告式 **`Keymap -> Action`** 分派、Roving `TabIndex` + `FocusTrap`、手把輸入轉譯，以及可供自動化測試與 AI Agent 檢查的 **UI/Scene 語意快照與指令注入 (`Snapshot/Query`)**。 |
@@ -93,7 +93,7 @@
 | 套件名稱 | 對標來源 | 核心功能清單 |
 | :--- | :--- | :--- |
 | **`bloom-gpu-wgpu` + `bloom-host-{web,win,linux,ios}`** | `gpui_wgpu` / wgpu / Dawn | 依照已定案之 **選項 A**：共用 [`bloom_abi.h`](../include/bloom_abi.h)（純 32-bit 友善佈局），提供 WebGPU Storage Buffer 後端與 WASM Canvas (`CADisplayLink -> requestAnimationFrame`) / iOS / Win32 / Wayland 原生宿主 shim，絕不拖累 M1 Metal 主線。 |
-| **`bloom-audio`** | `ge_host_audio_ev_t` / Godot `AudioServer` | 輕量空間音訊與混音器（macOS 使用原生 `AVAudioEngine`，Web 使用 WebAudio），**直接無縫消費 [`ge_host_audio_ev_t`](file://consumer-host/include/ge_host_if.h#L114-L119) 內的 `kind`、`source_id`、`gain_q16` 與 `pan_q16`**（解決遊戲端音訊無處播放的斷點）。 |
+| **`bloom-audio`** | `ge_host_audio_ev_t` / Godot `AudioServer` | 輕量空間音訊與混音器（macOS 使用原生 `AVAudioEngine`，Web 使用 WebAudio），**直接無縫消費 `ge_host_audio_ev_t` 內的 `kind`、`source_id`、`gain_q16` 與 `pan_q16`**（解決遊戲端音訊無處播放的斷點）。 |
 | **`bloom-vfx`** | UE `Niagara` 輕量版 / Three.js `InstancedMesh` | GPU `Compute Update + Indirect Billboard/Ribbon Draw` 粒子系統（火焰、火花、拖尾軌跡、環境霧與地表 Decal）。 |
 
 ---
@@ -115,7 +115,7 @@
 
 1. **物理求解器與剛體/碰撞演算**（Jolt / Rapier / Box2D / `FLOW` 物理約束）
    - BLOOM 不執行步進模擬；外部物理或 `FLOW` 約束求解器於 CPU 算完離散狀態後，透過 [`BloomStateProjection`](../include/bloom_abi.h#L175-L185) 單向投影到 `BLOOM`（僅利用 GPU/CPU 繪製碰撞框輔助 Debug）。
-2. **遊戲規則、經濟數值與狀態機邏輯**（例如 `consumer-host` 之 [`GameEcon.lean`](file://consumer-host/GameEcon.lean)、[`GameAtoms.lean`](file://consumer-host/GameAtoms.lean) 與 [`ge_host_if.h`](file://consumer-host/include/ge_host_if.h)）
+2. **遊戲規則、經濟數值與狀態機邏輯**（例如遊戲宿主端之 `GameEcon.lean`、`GameAtoms.lean` 與 `ge_host_if.h`）
    - 嚴禁把業務規則、AI 尋路 (NavMesh)、回合狀態或經濟驗證塞進 BLOOM Shader 或 Scene 內核；兩者僅以穩定 C ABI 介面交接。
 3. **網路通訊、HTTP / WebSocket / 資料庫與序列化商業狀態**
    - 由宿主應用程式語言（TypeScript / Lean / Rust / Swift / C++）自行管理，僅將「視圖狀態差異」餵給 `bloom_scene`。
