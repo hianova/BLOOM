@@ -204,10 +204,124 @@ static void test_bscene_script_render(void) {
            st.visible_entities, st.occluded_ui_count, st.audio_events, st.audio_peak_rms);
 }
 
+static bool verify_png_signature(const char *path, long *out_size) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    uint8_t sig[8] = {0};
+    size_t nr = fread(sig, 1u, sizeof(sig), fp);
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fclose(fp);
+    if (out_size) *out_size = sz;
+    static const uint8_t kPng[8] = {0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+    return nr == 8u && memcmp(sig, kPng, sizeof(kPng)) == 0 && sz > 0;
+}
+
+static void test_quad_png_and_lint(void) {
+    printf("[stage12] 4/4 --view quad PNG + GPU-grounded 0-token lint...\n");
+    BloomScriptRenderOpts qopts{};
+    qopts.width = 640u;
+    qopts.height = 360u;
+    qopts.frames = 1u;
+    qopts.fps = 30u;
+    qopts.view = "quad";
+    qopts.out_png = "build/test_stage12_quad.png";
+    BloomScriptRenderStats qst{};
+    assert(bloom_script_render_file("examples/sample_stage12.bscene.json", &qopts, &qst));
+    long png_sz = 0;
+    assert(verify_png_signature("build/test_stage12_quad.png", &png_sz));
+    assert(png_sz < 500000);
+
+    BloomLintReport rep_s12{};
+    assert(bloom_script_lint_file("examples/sample_stage12.bscene.json", 640u, 360u, &rep_s12));
+    assert(rep_s12.error_cnt == 0u);
+    assert(rep_s12.visible_entities > 0u);
+    bloom_sdk_free_lint_report(&rep_s12);
+
+    /* Negative synthetic scene: UI overlap + occluded UI + 3D box intersection */
+    BloomGpu *gpu = bloom_gpu_create(nullptr, nullptr);
+    BloomScene *sc = bloom_scene_create();
+    assert(gpu != nullptr && sc != nullptr);
+
+    BloomCamController cam_c{};
+    const float tgt[3] = {0.0f, 0.5f, 0.0f};
+    bloom_cam_init_orbit(&cam_c, tgt, 0.4f, 0.3f, 6.0f);
+    BloomCamera cam = bloom_cam_step(&cam_c, 0.0f);
+    bloom_scene_set_camera(sc, &cam);
+
+    BloomTheme dark = bloom_theme_dark();
+    /* Clean UI first checks 0 findings */
+    BloomHandle b_ok = bloom_kit_button(sc, &dark, BLOOM_HANDLE_NULL, "ok_btn", "OK", 160.0f, 40.0f);
+    bloom_scene_set_ui_rect(sc, b_ok, 40.0f, 40.0f, 160.0f, 40.0f);
+    assert(bloom_gpu_render_headless(gpu, sc, 640u, 360u, true));
+    BloomSdkSnapshot snap_clean{};
+    assert(bloom_sdk_capture_snapshot(gpu, sc, 640u, 360u, &snap_clean));
+    BloomLintReport rep_clean{};
+    assert(bloom_sdk_lint_snapshot(sc, &snap_clean, &rep_clean));
+    assert(rep_clean.finding_cnt == 0u);
+    bloom_sdk_free_lint_report(&rep_clean);
+    bloom_sdk_free_snapshot(&snap_clean);
+
+    /* Inject overlap, occlusion, and intersecting boxes */
+    BloomHandle b_ov = bloom_kit_button(sc, &dark, BLOOM_HANDLE_NULL, "overlap_btn", "OV", 160.0f, 40.0f);
+    bloom_scene_set_ui_rect(sc, b_ov, 100.0f, 50.0f, 160.0f, 40.0f);
+    BloomHandle b_hid = bloom_kit_button(sc, &dark, BLOOM_HANDLE_NULL, "hidden_btn", "HID", 120.0f, 36.0f);
+    bloom_scene_set_ui_rect(sc, b_hid, 350.0f, 200.0f, 120.0f, 36.0f);
+    BloomUiNodeDesc md{};
+    md.id = "cover_modal"; md.kind = BLOOM_UI_MODAL; md.flex_dir = BLOOM_FLEX_COL;
+    md.x = 320.0f; md.y = 170.0f; md.w = 220.0f; md.h = 120.0f;
+    md.fill_rgba8 = BLOOM_RGBA(0x2B, 0x21, 0x3A, 0xFF);
+    md.modal_trap = true;
+    BloomHandle cover = bloom_scene_add_ui(sc, &md);
+    assert(b_ov != BLOOM_HANDLE_NULL && b_hid != BLOOM_HANDLE_NULL && cover != BLOOM_HANDLE_NULL);
+
+    BloomMeshBuilder mb{};
+    bloom_mb_init(&mb);
+    bloom_mb_add_box(&mb, 1.0f, 1.0f, 1.0f, 0u);
+    float c0[3], s0[3];
+    uint16_t tpl = bloom_mb_commit_template(&mb, sc, "lint_box", c0, s0);
+    bloom_mb_free(&mb);
+    const float q_id[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const float s_int[3] = {2.0f, 2.0f, 2.0f};
+    float p_a[3] = {-0.2f, 0.5f, 0.0f};
+    float p_b[3] = {0.2f, 0.5f, 0.0f};
+    assert(bloom_scene_spawn_object(sc, "box_a", tpl, p_a, q_id, s_int, BLOOM_RGBA(220, 90, 80, 255), nullptr) != BLOOM_HANDLE_NULL);
+    assert(bloom_scene_spawn_object(sc, "box_b", tpl, p_b, q_id, s_int, BLOOM_RGBA(80, 180, 220, 255), nullptr) != BLOOM_HANDLE_NULL);
+
+    assert(bloom_gpu_render_headless(gpu, sc, 640u, 360u, true));
+    BloomSdkSnapshot snap_bad{};
+    assert(bloom_sdk_capture_snapshot(gpu, sc, 640u, 360u, &snap_bad));
+    BloomLintReport rep_bad{};
+    assert(bloom_sdk_lint_snapshot(sc, &snap_bad, &rep_bad));
+    bool saw_ov = false, saw_occ = false, saw_int = false;
+    for (uint32_t i = 0u; i < rep_bad.finding_cnt; ++i) {
+        if (rep_bad.findings[i].code == BLOOM_LINT_UI_OVERLAP) saw_ov = true;
+        if (rep_bad.findings[i].code == BLOOM_LINT_UI_OCCLUDED) saw_occ = true;
+        if (rep_bad.findings[i].code == BLOOM_LINT_MESH_INTERSECTING) saw_int = true;
+    }
+    assert(saw_ov && saw_occ && saw_int);
+
+    size_t jlen = bloom_sdk_lint_report_to_json(&rep_bad, nullptr, 0u);
+    std::vector<char> jbuf(jlen + 1u, '\0');
+    bloom_sdk_lint_report_to_json(&rep_bad, jbuf.data(), jbuf.size());
+    assert(strstr(jbuf.data(), "UI_OVERLAP") != nullptr);
+    assert(strstr(jbuf.data(), "UI_OCCLUDED") != nullptr);
+    assert(strstr(jbuf.data(), "MESH_INTERSECTING") != nullptr);
+
+    printf("  PASS: quad_png=%ld B clean_findings=0 bad_findings=%u (err=%u warn=%u inter=%u)\n",
+           png_sz, rep_bad.finding_cnt, rep_bad.error_cnt, rep_bad.warn_cnt, rep_bad.intersecting_pairs);
+
+    bloom_sdk_free_lint_report(&rep_bad);
+    bloom_sdk_free_snapshot(&snap_bad);
+    bloom_scene_destroy(sc);
+    bloom_gpu_destroy(gpu);
+}
+
 int main(void) {
     test_shadow_and_vfx();
     test_headless_audio();
     test_bscene_script_render();
+    test_quad_png_and_lint();
     printf("ALL BLOOM STAGE 1/2 TESTS PASSED!\n");
     return 0;
 }

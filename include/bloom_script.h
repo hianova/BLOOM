@@ -1,6 +1,8 @@
 #ifndef BLOOM_SCRIPT_H
 #define BLOOM_SCRIPT_H
 
+#include "bloom_sdk.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -17,6 +19,8 @@ typedef struct {
     const char *out_mp4;
     const char *out_grounded_json;
     const char *out_wav;
+    const char *out_png;
+    const char *view;
 } BloomScriptRenderOpts;
 
 typedef struct {
@@ -34,6 +38,9 @@ typedef struct {
 
 bool bloom_script_render_file(const char *json_path, const BloomScriptRenderOpts *opts,
                               BloomScriptRenderStats *out_stats);
+
+bool bloom_script_lint_file(const char *json_path, uint32_t width, uint32_t height,
+                            BloomLintReport *out_report);
 
 int bloom_script_preview_file(const char *json_path, uint32_t width, uint32_t height);
 

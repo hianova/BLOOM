@@ -96,6 +96,54 @@ bool bloom_sdk_dispatch_action(BloomScene *scene, const BloomSdkSnapshot *snap,
 /** Export compact deterministic JSON snapshot (returns bytes needed, excluding NUL). */
 size_t bloom_sdk_snapshot_to_json(const BloomSdkSnapshot *snap, char *buf, size_t cap);
 
+/* --- Deterministic Visual & Embodied Lint ("0-Token Clean Critique") --- */
+
+typedef enum {
+    BLOOM_LINT_EMPTY_SCENE       = 0,
+    BLOOM_LINT_UI_OCCLUDED       = 1,
+    BLOOM_LINT_UI_CLIPPED        = 2,
+    BLOOM_LINT_UI_OVERLAP        = 3,
+    BLOOM_LINT_UI_OUT_OF_VIEWPORT = 4,
+    BLOOM_LINT_UI_MODAL_BLOCKED  = 5,
+    BLOOM_LINT_MESH_OFFSCREEN    = 6,
+    BLOOM_LINT_MESH_INTERSECTING = 7
+} BloomLintCode;
+
+typedef enum {
+    BLOOM_LINT_WARN  = 0,
+    BLOOM_LINT_ERROR = 1
+} BloomLintSeverity;
+
+typedef struct {
+    BloomLintCode     code;
+    BloomLintSeverity severity;
+    char              entity_a[64];
+    char              entity_b[64];
+    char              detail[128];
+} BloomLintFinding;
+
+typedef struct {
+    uint32_t          finding_cnt;
+    uint32_t          error_cnt;
+    uint32_t          warn_cnt;
+    uint32_t          contact_pairs;
+    uint32_t          intersecting_pairs;
+    uint32_t          visible_entities;
+    BloomLintFinding *findings;
+} BloomLintReport;
+
+/** Run deterministic GPU-grounded visual + layout + 3D contact/overlap lint. */
+bool bloom_sdk_lint_snapshot(const BloomScene *scene, const BloomSdkSnapshot *snap,
+                             BloomLintReport *out_report);
+
+void bloom_sdk_free_lint_report(BloomLintReport *report);
+
+/** Return canonical short identifier string for a BloomLintCode. */
+const char *bloom_sdk_lint_code_name(BloomLintCode code);
+
+/** Serialize lint report as compact deterministic JSON (returns bytes needed, excluding NUL). */
+size_t bloom_sdk_lint_report_to_json(const BloomLintReport *report, char *buf, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

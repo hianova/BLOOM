@@ -74,7 +74,8 @@ static void print_usage(const char *argv0) {
         "  status                 Report build directory artifacts and runtime Metal readiness\n"
         "  targets                List discoverable build/test/demo targets\n"
         "  selftest               Run integrated C17 + Metal 3 headless render/grounding selftest\n"
-        "  render <scene.json>    Headless offline render to PPM / MP4 / WAV / Grounded QA JSON\n"
+        "  render <scene.json>    Headless offline render to PNG / PPM / MP4 / WAV / Grounded QA (--view quad|front|top|iso)\n"
+        "  lint <scene.json>      Deterministic GPU-grounded UI/3D lint (0-token stdout on clean scenes)\n"
         "  preview <scene.json>   Interactive Cocoa + Metal 3 hot-reload preview window\n"
         "  run <target> [args...] Execute a discovered test/demo binary in the build directory\n",
         prog);
@@ -340,7 +341,8 @@ static int cmd_render(int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr,
                 "Usage: bloom render <scene.bscene.json> [--width W] [--height H] [--frames N] [--fps F]\n"
-                "                    [--out-ppm P] [--out-mp4 M] [--out-grounded J] [--out-wav W]\n");
+                "                    [--view scene|quad|front|back|right|left|top|iso]\n"
+                "                    [--out-png G] [--out-ppm P] [--out-mp4 M] [--out-grounded J] [--out-wav W]\n");
         return 2;
     }
     const char *json_path = argv[0];
@@ -350,23 +352,28 @@ static int cmd_render(int argc, char **argv) {
     opts.frames = 1u;
     opts.fps = 30u;
 
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
-            opts.width = parse_u32_clamped(argv[++i], 1280u, 64u, 7680u);
-        } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
-            opts.height = parse_u32_clamped(argv[++i], 720u, 64u, 4320u);
-        } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
-            opts.frames = parse_u32_clamped(argv[++i], 1u, 1u, 18000u);
-        } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
-            opts.fps = parse_u32_clamped(argv[++i], 30u, 1u, 120u);
-        } else if (strcmp(argv[i], "--out-ppm") == 0 && i + 1 < argc) {
-            opts.out_ppm = argv[++i];
-        } else if (strcmp(argv[i], "--out-mp4") == 0 && i + 1 < argc) {
-            opts.out_mp4 = argv[++i];
-        } else if (strcmp(argv[i], "--out-grounded") == 0 && i + 1 < argc) {
-            opts.out_grounded_json = argv[++i];
-        } else if (strcmp(argv[i], "--out-wav") == 0 && i + 1 < argc) {
-            opts.out_wav = argv[++i];
+    for (size_t ui = 1u; ui < (size_t)argc; ++ui) {
+        int i = (int)ui;
+        if (strcmp(argv[i], "--width") == 0 && ui + 1u < (size_t)argc) {
+            opts.width = parse_u32_clamped(argv[++ui], 1280u, 64u, 7680u);
+        } else if (strcmp(argv[i], "--height") == 0 && ui + 1u < (size_t)argc) {
+            opts.height = parse_u32_clamped(argv[++ui], 720u, 64u, 4320u);
+        } else if (strcmp(argv[i], "--frames") == 0 && ui + 1u < (size_t)argc) {
+            opts.frames = parse_u32_clamped(argv[++ui], 1u, 1u, 18000u);
+        } else if (strcmp(argv[i], "--fps") == 0 && ui + 1u < (size_t)argc) {
+            opts.fps = parse_u32_clamped(argv[++ui], 30u, 1u, 120u);
+        } else if (strcmp(argv[i], "--view") == 0 && ui + 1u < (size_t)argc) {
+            opts.view = argv[++ui];
+        } else if (strcmp(argv[i], "--out-png") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_png = argv[++ui];
+        } else if (strcmp(argv[i], "--out-ppm") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_ppm = argv[++ui];
+        } else if (strcmp(argv[i], "--out-mp4") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_mp4 = argv[++ui];
+        } else if (strcmp(argv[i], "--out-grounded") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_grounded_json = argv[++ui];
+        } else if (strcmp(argv[i], "--out-wav") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_wav = argv[++ui];
         } else {
             fprintf(stderr, "Unknown or incomplete render option: %s\n", argv[i]);
             return 2;
@@ -385,6 +392,74 @@ static int cmd_render(int argc, char **argv) {
            st.shadow_active ? "on" : "off", st.postfx_active ? "on" : "off",
            st.visible_entities, st.occluded_ui_count, st.audio_events, st.audio_peak_rms);
     return 0;
+}
+
+static int cmd_lint(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr, "Usage: bloom lint <scene.bscene.json> [--width W] [--height H] [--json] [--strict]\n");
+        return 2;
+    }
+    const char *json_path = NULL;
+    uint32_t width = 0u, height = 0u;
+    bool json_out = false, strict = false;
+
+    for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
+        const char *a = argv[ui];
+        if (strcmp(a, "--width") == 0 && ui + 1u < (size_t)argc) {
+            width = parse_u32_clamped(argv[++ui], 1280u, 64u, 7680u);
+        } else if (strcmp(a, "--height") == 0 && ui + 1u < (size_t)argc) {
+            height = parse_u32_clamped(argv[++ui], 720u, 64u, 4320u);
+        } else if (strcmp(a, "--json") == 0) {
+            json_out = true;
+        } else if (strcmp(a, "--strict") == 0) {
+            strict = true;
+        } else if (a[0] != '-' && !json_path) {
+            json_path = a;
+        } else {
+            fprintf(stderr, "Unknown or incomplete lint option: %s\n", a);
+            return 2;
+        }
+    }
+    if (!json_path) {
+        fprintf(stderr, "Usage: bloom lint <scene.bscene.json> [--width W] [--height H] [--json] [--strict]\n");
+        return 2;
+    }
+
+    BloomLintReport rep = {0};
+    if (!bloom_script_lint_file(json_path, width, height, &rep)) {
+        fprintf(stderr, "[BLOOM lint] Failed for '%s'\n", json_path);
+        return 1;
+    }
+
+    if (json_out) {
+        size_t need = bloom_sdk_lint_report_to_json(&rep, NULL, 0u);
+        char *buf = (char *)malloc(need + 1u);
+        if (buf) {
+            bloom_sdk_lint_report_to_json(&rep, buf, need + 1u);
+            printf("%s\n", buf);
+            free(buf);
+        }
+    } else if (rep.finding_cnt > 0u) {
+        for (uint32_t i = 0u; i < rep.finding_cnt; ++i) {
+            const BloomLintFinding *f = &rep.findings[i];
+            if (f->entity_b[0] != '\0') {
+                printf("[%s] %s %s <-> %s: %s\n",
+                       f->severity == BLOOM_LINT_ERROR ? "ERROR" : "WARN",
+                       bloom_sdk_lint_code_name(f->code),
+                       f->entity_a, f->entity_b, f->detail);
+            } else {
+                printf("[%s] %s %s: %s\n",
+                       f->severity == BLOOM_LINT_ERROR ? "ERROR" : "WARN",
+                       bloom_sdk_lint_code_name(f->code),
+                       f->entity_a, f->detail);
+            }
+        }
+    }
+    /* Non-JSON clean mode emits 0 bytes stdout ("0-token clean critique"). */
+
+    bool fail = (rep.error_cnt > 0u) || (strict && rep.finding_cnt > 0u);
+    bloom_sdk_free_lint_report(&rep);
+    return fail ? 1 : 0;
 }
 
 static int cmd_preview(int argc, char **argv) {
@@ -436,6 +511,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "render") == 0) {
         return cmd_render(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "lint") == 0) {
+        return cmd_lint(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "preview") == 0) {
         return cmd_preview(argc - 2, argv + 2);

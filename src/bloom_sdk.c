@@ -492,3 +492,213 @@ size_t bloom_sdk_snapshot_to_json(const BloomSdkSnapshot *snap, char *buf, size_
     if (buf && cap > 0u && jw.len >= cap) buf[cap - 1u] = '\0';
     return jw.len;
 }
+
+const char *bloom_sdk_lint_code_name(BloomLintCode code) {
+    switch (code) {
+        case BLOOM_LINT_EMPTY_SCENE:        return "EMPTY_SCENE";
+        case BLOOM_LINT_UI_OCCLUDED:        return "UI_OCCLUDED";
+        case BLOOM_LINT_UI_CLIPPED:         return "UI_CLIPPED";
+        case BLOOM_LINT_UI_OVERLAP:         return "UI_OVERLAP";
+        case BLOOM_LINT_UI_OUT_OF_VIEWPORT: return "UI_OUT_OF_VIEWPORT";
+        case BLOOM_LINT_UI_MODAL_BLOCKED:   return "UI_MODAL_BLOCKED";
+        case BLOOM_LINT_MESH_OFFSCREEN:     return "MESH_OFFSCREEN";
+        case BLOOM_LINT_MESH_INTERSECTING:  return "MESH_INTERSECTING";
+        default:                            return "UNKNOWN";
+    }
+}
+
+static bool lint_is_interactive_ui(const BloomSdkEntity *e) {
+    return e && e->domain == BLOOM_GROUND_UI && !e->disabled &&
+           e->action_mask != 0u &&
+           e->ui_kind != BLOOM_UI_PANEL &&
+           e->ui_kind != BLOOM_UI_MODAL &&
+           e->ui_kind != BLOOM_UI_TEXT;
+}
+
+static bool lint_push(BloomLintReport *rep, size_t *cap, BloomLintCode code,
+                      BloomLintSeverity sev, const char *ea, const char *eb,
+                      const char *detail) {
+    if (!rep || !cap) return false;
+    if ((size_t)rep->finding_cnt >= *cap) {
+        size_t ncap = (*cap == 0u) ? 16u : (*cap * 2u);
+        if (ncap < *cap || ncap > (SIZE_MAX / sizeof(BloomLintFinding))) return false;
+        BloomLintFinding *nf = (BloomLintFinding *)realloc(rep->findings, ncap * sizeof(BloomLintFinding));
+        if (!nf) return false;
+        rep->findings = nf;
+        *cap = ncap;
+    }
+    BloomLintFinding *f = &rep->findings[rep->finding_cnt++];
+    memset(f, 0, sizeof(*f));
+    f->code = code;
+    f->severity = sev;
+    if (ea) snprintf(f->entity_a, sizeof(f->entity_a), "%s", ea);
+    if (eb) snprintf(f->entity_b, sizeof(f->entity_b), "%s", eb);
+    if (detail) snprintf(f->detail, sizeof(f->detail), "%s", detail);
+    if (sev == BLOOM_LINT_ERROR) rep->error_cnt++;
+    else rep->warn_cnt++;
+    return true;
+}
+
+bool bloom_sdk_lint_snapshot(const BloomScene *scene, const BloomSdkSnapshot *snap,
+                             BloomLintReport *out_report) {
+    if (!snap || !out_report) return false;
+    memset(out_report, 0, sizeof(*out_report));
+    size_t cap = 0u;
+
+    uint32_t vis_total = 0u;
+    for (uint32_t i = 0u; i < snap->entity_cnt; ++i) {
+        if (snap->entities[i].visible_px > 0u) vis_total++;
+    }
+    out_report->visible_entities = vis_total;
+    if (snap->entity_cnt == 0u || vis_total == 0u) {
+        lint_push(out_report, &cap, BLOOM_LINT_EMPTY_SCENE, BLOOM_LINT_ERROR,
+                  "scene", "", "no visible entities captured in viewport");
+    }
+
+    float vp_w = (float)snap->vp_w;
+    float vp_h = (float)snap->vp_h;
+    char msg[128];
+
+    for (uint32_t i = 0u; i < snap->entity_cnt; ++i) {
+        const BloomSdkEntity *e = &snap->entities[i];
+        if (e->domain == BLOOM_GROUND_UI) {
+            float x = e->layout_rect[0], y = e->layout_rect[1];
+            float w = e->layout_rect[2], h = e->layout_rect[3];
+            if (w > 0.5f && h > 0.5f &&
+                (x < -1.0f || y < -1.0f || (x + w) > (vp_w + 1.0f) || (y + h) > (vp_h + 1.0f))) {
+                snprintf(msg, sizeof(msg),
+                         "rect=[%.0f,%.0f,%.0f,%.0f] exceeds %ux%u viewport",
+                         x, y, w, h, snap->vp_w, snap->vp_h);
+                lint_push(out_report, &cap, BLOOM_LINT_UI_OUT_OF_VIEWPORT, BLOOM_LINT_WARN,
+                          e->id, "", msg);
+            }
+            if (lint_is_interactive_ui(e)) {
+                if (e->occluded) {
+                    snprintf(msg, sizeof(msg),
+                             "interactive UI has 0 visible pixels (rect=[%.0f,%.0f,%.0f,%.0f])",
+                             x, y, w, h);
+                    lint_push(out_report, &cap, BLOOM_LINT_UI_OCCLUDED, BLOOM_LINT_ERROR,
+                              e->id, "", msg);
+                } else if (e->visible_ratio < 0.50f) {
+                    snprintf(msg, sizeof(msg),
+                             "interactive UI visible_ratio=%.2f (<0.50, visible_px=%u)",
+                             e->visible_ratio, e->visible_px);
+                    lint_push(out_report, &cap, BLOOM_LINT_UI_CLIPPED, BLOOM_LINT_WARN,
+                              e->id, "", msg);
+                } else if (!e->actionable) {
+                    lint_push(out_report, &cap, BLOOM_LINT_UI_MODAL_BLOCKED, BLOOM_LINT_WARN,
+                              e->id, "", "interactive UI blocked by active modal trap");
+                }
+            }
+        } else if (e->domain == BLOOM_GROUND_MESH) {
+            if (e->occluded) {
+                snprintf(msg, sizeof(msg),
+                         "mesh occluded or outside frustum (pos=[%.2f,%.2f,%.2f])",
+                         e->world_pos[0], e->world_pos[1], e->world_pos[2]);
+                lint_push(out_report, &cap, BLOOM_LINT_MESH_OFFSCREEN, BLOOM_LINT_WARN,
+                          e->id, "", msg);
+            }
+        }
+    }
+
+    for (uint32_t i = 0u; i < snap->entity_cnt; ++i) {
+        const BloomSdkEntity *ea = &snap->entities[i];
+        if (!lint_is_interactive_ui(ea)) continue;
+        float aw = ea->layout_rect[2], ah = ea->layout_rect[3];
+        if (aw <= 0.5f || ah <= 0.5f) continue;
+        float ax0 = ea->layout_rect[0], ay0 = ea->layout_rect[1];
+        float ax1 = ax0 + aw, ay1 = ay0 + ah;
+
+        for (uint32_t j = i + 1u; j < snap->entity_cnt; ++j) {
+            const BloomSdkEntity *eb = &snap->entities[j];
+            if (!lint_is_interactive_ui(eb)) continue;
+            float bw = eb->layout_rect[2], bh = eb->layout_rect[3];
+            if (bw <= 0.5f || bh <= 0.5f) continue;
+            float bx0 = eb->layout_rect[0], by0 = eb->layout_rect[1];
+            float bx1 = bx0 + bw, by1 = by0 + bh;
+            float ox = fminf(ax1, bx1) - fmaxf(ax0, bx0);
+            float oy = fminf(ay1, by1) - fmaxf(ay0, by0);
+            if (ox > 2.0f && oy > 2.0f) {
+                snprintf(msg, sizeof(msg), "interactive UI rects overlap by %.1fx%.1f px", ox, oy);
+                lint_push(out_report, &cap, BLOOM_LINT_UI_OVERLAP, BLOOM_LINT_ERROR,
+                          ea->id, eb->id, msg);
+            }
+        }
+    }
+
+    if (scene) {
+        for (uint32_t i = 0u; i < snap->entity_cnt; ++i) {
+            const BloomSdkEntity *ea = &snap->entities[i];
+            if (ea->domain != BLOOM_GROUND_MESH) continue;
+            BloomObjectMeta ma;
+            if (!bloom_scene_get_object_meta(scene, ea->slot, &ma)) continue;
+            float ha[3] = {
+                fabsf(bloom_f16_to_f32(ma.world_state.scale_f16[0])) * 0.5f,
+                fabsf(bloom_f16_to_f32(ma.world_state.scale_f16[1])) * 0.5f,
+                fabsf(bloom_f16_to_f32(ma.world_state.scale_f16[2])) * 0.5f
+            };
+            float min_ha = fminf(ha[0], fminf(ha[1], ha[2]));
+
+            for (uint32_t j = i + 1u; j < snap->entity_cnt; ++j) {
+                const BloomSdkEntity *eb = &snap->entities[j];
+                if (eb->domain != BLOOM_GROUND_MESH) continue;
+                BloomObjectMeta mb;
+                if (!bloom_scene_get_object_meta(scene, eb->slot, &mb)) continue;
+                float hb[3] = {
+                    fabsf(bloom_f16_to_f32(mb.world_state.scale_f16[0])) * 0.5f,
+                    fabsf(bloom_f16_to_f32(mb.world_state.scale_f16[1])) * 0.5f,
+                    fabsf(bloom_f16_to_f32(mb.world_state.scale_f16[2])) * 0.5f
+                };
+                float min_hb = fminf(hb[0], fminf(hb[1], hb[2]));
+                float px = (ha[0] + hb[0]) - fabsf(ma.world_state.pos[0] - mb.world_state.pos[0]);
+                float py = (ha[1] + hb[1]) - fabsf(ma.world_state.pos[1] - mb.world_state.pos[1]);
+                float pz = (ha[2] + hb[2]) - fabsf(ma.world_state.pos[2] - mb.world_state.pos[2]);
+                float min_pen = fminf(px, fminf(py, pz));
+                if (min_pen > 0.05f && min_ha >= 0.02f && min_hb >= 0.02f) {
+                    out_report->intersecting_pairs++;
+                    snprintf(msg, sizeof(msg),
+                             "3D bounding volumes interpenetrate (min_penetration=%.3f)", min_pen);
+                    lint_push(out_report, &cap, BLOOM_LINT_MESH_INTERSECTING, BLOOM_LINT_WARN,
+                              ea->id, eb->id, msg);
+                } else if (min_pen >= -0.02f) {
+                    out_report->contact_pairs++;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+void bloom_sdk_free_lint_report(BloomLintReport *report) {
+    if (!report) return;
+    free(report->findings);
+    memset(report, 0, sizeof(*report));
+}
+
+size_t bloom_sdk_lint_report_to_json(const BloomLintReport *report, char *buf, size_t cap) {
+    if (!report) return 0u;
+    JsonWriter jw = {buf, cap, 0u};
+    bool ok = (report->error_cnt == 0u);
+    jw_fmt(&jw,
+           "{\"ok\":%s,\"finding_cnt\":%u,\"error_cnt\":%u,\"warn_cnt\":%u,"
+           "\"visible_entities\":%u,\"contact_pairs\":%u,\"intersecting_pairs\":%u,\"findings\":[",
+           ok ? "true" : "false",
+           report->finding_cnt, report->error_cnt, report->warn_cnt,
+           report->visible_entities, report->contact_pairs, report->intersecting_pairs);
+    for (uint32_t i = 0u; i < report->finding_cnt; ++i) {
+        const BloomLintFinding *f = &report->findings[i];
+        jw_fmt(&jw, "%s{\"code\":\"%s\",\"severity\":\"%s\",\"entity_a\":",
+               i == 0u ? "" : ",",
+               bloom_sdk_lint_code_name(f->code),
+               f->severity == BLOOM_LINT_ERROR ? "error" : "warn");
+        jw_str(&jw, f->entity_a);
+        jw_fmt(&jw, ",\"entity_b\":");
+        jw_str(&jw, f->entity_b);
+        jw_fmt(&jw, ",\"detail\":");
+        jw_str(&jw, f->detail);
+        jw_fmt(&jw, "}");
+    }
+    jw_fmt(&jw, "]}");
+    if (buf && cap > 0u && jw.len >= cap) buf[cap - 1u] = '\0';
+    return jw.len;
+}

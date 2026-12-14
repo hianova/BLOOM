@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 
 #include "bloom_abi.h"
@@ -546,6 +547,85 @@ static bool encode_mp4_with_ffmpeg(const std::vector<uint8_t> &all_rgba, uint32_
     return write_ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+static bool write_rgba8_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    if (!path || !rgba || w == 0u || h == 0u) return false;
+    @autoreleasepool {
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+            initWithBitmapDataPlanes:nullptr
+                          pixelsWide:(NSInteger)w
+                          pixelsHigh:(NSInteger)h
+                       bitsPerSample:8
+                     samplesPerPixel:4
+                            hasAlpha:YES
+                            isPlanar:NO
+                      colorSpaceName:NSDeviceRGBColorSpace
+                         bytesPerRow:(NSInteger)(w * 4u)
+                        bitsPerPixel:32];
+        if (!rep) return false;
+        uint8_t *dst = [rep bitmapData];
+        if (!dst) return false;
+        const size_t px_cnt = (size_t)w * (size_t)h;
+        for (size_t i = 0u; i < px_cnt; ++i) {
+            dst[i * 4u + 0u] = rgba[i * 4u + 0u];
+            dst[i * 4u + 1u] = rgba[i * 4u + 1u];
+            dst[i * 4u + 2u] = rgba[i * 4u + 2u];
+            dst[i * 4u + 3u] = 255u;
+        }
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (!png) return false;
+        NSString *nsPath = [NSString stringWithUTF8String:path];
+        if (!nsPath) return false;
+        return [png writeToFile:nsPath atomically:YES];
+    }
+}
+
+static bool write_rgba8_ppm(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    if (!path || !rgba || w == 0u || h == 0u) return false;
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    fprintf(fp, "P6\n%u %u\n255\n", w, h);
+    const size_t px_cnt = (size_t)w * (size_t)h;
+    std::vector<uint8_t> rgb(px_cnt * 3u);
+    for (size_t i = 0u; i < px_cnt; ++i) {
+        rgb[i * 3u + 0u] = rgba[i * 4u + 0u];
+        rgb[i * 3u + 1u] = rgba[i * 4u + 1u];
+        rgb[i * 3u + 2u] = rgba[i * 4u + 2u];
+    }
+    size_t wr = fwrite(rgb.data(), 1u, rgb.size(), fp);
+    fclose(fp);
+    return wr == rgb.size();
+}
+
+static bool resolve_preset_angles(const char *view, float *out_yaw, float *out_pitch) {
+    if (!view) return false;
+    if (strcmp(view, "front") == 0) { *out_yaw = 0.0f;          *out_pitch = 0.05f; return true; }
+    if (strcmp(view, "back") == 0)  { *out_yaw = 3.14159265f;   *out_pitch = 0.05f; return true; }
+    if (strcmp(view, "right") == 0) { *out_yaw = 1.57079633f;   *out_pitch = 0.05f; return true; }
+    if (strcmp(view, "left") == 0)  { *out_yaw = -1.57079633f;  *out_pitch = 0.05f; return true; }
+    if (strcmp(view, "top") == 0)   { *out_yaw = 0.0f;          *out_pitch = 1.48f; return true; }
+    if (strcmp(view, "iso") == 0)   { *out_yaw = 0.78539816f;   *out_pitch = 0.55f; return true; }
+    return false;
+}
+
+static bool apply_preset_view_camera(const LoadedScriptScene &meta, const char *view, BloomScene *scene) {
+    float yaw = 0.0f, pitch = 0.0f;
+    if (!resolve_preset_angles(view, &yaw, &pitch)) return false;
+    BloomCamController vc = meta.cam_ctrl;
+    if (vc.distance < 0.25f) {
+        vc.distance = 6.0f;
+        vc.target_distance = 6.0f;
+    }
+    vc.mode = BLOOM_CAM_ORBIT;
+    vc.yaw = yaw;
+    vc.target_yaw = yaw;
+    vc.pitch = pitch;
+    vc.target_pitch = pitch;
+    vc.trauma = 0.0f;
+    BloomCamera c = bloom_cam_step(&vc, 0.0f);
+    bloom_scene_set_camera(scene, &c);
+    return true;
+}
+
 bool bloom_script_render_file(const char *json_path, const BloomScriptRenderOpts *opts,
                               BloomScriptRenderStats *out_stats) {
     if (!json_path) return false;
@@ -560,6 +640,12 @@ bool bloom_script_render_file(const char *json_path, const BloomScriptRenderOpts
         bloom_scene_destroy(scene);
         bloom_gpu_destroy(gpu);
         return false;
+    }
+
+    const char *view = (opts && opts->view && opts->view[0]) ? opts->view : nullptr;
+    bool is_quad = (view != nullptr && strcmp(view, "quad") == 0);
+    if (view && !is_quad && strcmp(view, "scene") != 0) {
+        apply_preset_view_camera(meta, view, scene);
     }
 
     uint32_t vp_w = (opts && opts->width > 0u) ? opts->width : meta.vp_w;
@@ -638,8 +724,76 @@ bool bloom_script_render_file(const char *json_path, const BloomScriptRenderOpts
     st.frames_rendered = frames;
     st.mean_gpu_ms = sum_gpu_ms / (double)frames;
 
-    if (opts && opts->out_ppm && opts->out_ppm[0]) {
-        bloom_gpu_save_headless_ppm(gpu, opts->out_ppm);
+    bool image_ok = true;
+    if (is_quad && ((opts && opts->out_png && opts->out_png[0]) || (opts && opts->out_ppm && opts->out_ppm[0]))) {
+        uint32_t qw = std::max(64u, vp_w / 2u);
+        uint32_t qh = std::max(64u, vp_h / 2u);
+        uint32_t out_w = qw * 2u;
+        uint32_t out_h = qh * 2u;
+        std::vector<uint8_t> quad_rgba((size_t)out_w * (size_t)out_h * 4u, 255u);
+        std::vector<uint8_t> tile_rgba((size_t)qw * (size_t)qh * 4u, 0u);
+        struct QuadCell { const char *v; uint32_t col; uint32_t row; };
+        const QuadCell cells[4] = {
+            {"front", 0u, 0u}, {"right", 1u, 0u},
+            {"top",   0u, 1u}, {"iso",   1u, 1u},
+        };
+        BloomCamController saved_cam = meta.cam_ctrl;
+        for (int ci = 0; ci < 4; ++ci) {
+            apply_preset_view_camera(meta, cells[ci].v, scene);
+            if (!bloom_gpu_render_headless(gpu, scene, qw, qh, true)) {
+                image_ok = false;
+                break;
+            }
+            uint32_t tw = 0u, th = 0u;
+            if (!bloom_gpu_readback_headless_rgba8(gpu, tile_rgba.data(), (uint32_t)tile_rgba.size(), &tw, &th) ||
+                tw != qw || th != qh) {
+                image_ok = false;
+                break;
+            }
+            for (uint32_t y = 0u; y < qh; ++y) {
+                uint32_t dy = cells[ci].row * qh + y;
+                uint32_t dx = cells[ci].col * qw;
+                memcpy(quad_rgba.data() + ((size_t)dy * (size_t)out_w + (size_t)dx) * 4u,
+                       tile_rgba.data() + (size_t)y * (size_t)qw * 4u,
+                       (size_t)qw * 4u);
+            }
+        }
+        /* Draw subtle 2px panel dividers */
+        for (uint32_t y = 0u; y < out_h; ++y) {
+            for (uint32_t x = (qw > 0u ? qw - 1u : 0u); x <= qw && x < out_w; ++x) {
+                uint8_t *px = quad_rgba.data() + ((size_t)y * (size_t)out_w + (size_t)x) * 4u;
+                px[0] = 42u; px[1] = 52u; px[2] = 68u; px[3] = 255u;
+            }
+        }
+        for (uint32_t y = (qh > 0u ? qh - 1u : 0u); y <= qh && y < out_h; ++y) {
+            for (uint32_t x = 0u; x < out_w; ++x) {
+                uint8_t *px = quad_rgba.data() + ((size_t)y * (size_t)out_w + (size_t)x) * 4u;
+                px[0] = 42u; px[1] = 52u; px[2] = 68u; px[3] = 255u;
+            }
+        }
+        /* Restore original camera & re-render full viewport so Grounded QA snapshot matches scene */
+        BloomCamera orig_cam = bloom_cam_step(&saved_cam, 0.0f);
+        bloom_scene_set_camera(scene, &orig_cam);
+        (void)bloom_gpu_render_headless(gpu, scene, vp_w, vp_h, true);
+
+        if (image_ok && opts->out_png && opts->out_png[0]) {
+            image_ok = write_rgba8_png(opts->out_png, quad_rgba.data(), out_w, out_h);
+        }
+        if (image_ok && opts->out_ppm && opts->out_ppm[0]) {
+            image_ok = write_rgba8_ppm(opts->out_ppm, quad_rgba.data(), out_w, out_h);
+        }
+    } else {
+        if (opts && opts->out_ppm && opts->out_ppm[0]) {
+            bloom_gpu_save_headless_ppm(gpu, opts->out_ppm);
+        }
+        if (opts && opts->out_png && opts->out_png[0]) {
+            std::vector<uint8_t> single_rgba(frame_bytes, 0u);
+            uint32_t rw = 0u, rh = 0u;
+            if (!bloom_gpu_readback_headless_rgba8(gpu, single_rgba.data(), (uint32_t)frame_bytes, &rw, &rh) ||
+                !write_rgba8_png(opts->out_png, single_rgba.data(), rw, rh)) {
+                image_ok = false;
+            }
+        }
     }
 
     std::string wav_tmp;
@@ -713,7 +867,42 @@ bool bloom_script_render_file(const char *json_path, const BloomScriptRenderOpts
     if (out_stats) *out_stats = st;
     bloom_scene_destroy(scene);
     bloom_gpu_destroy(gpu);
-    return mp4_ok;
+    return mp4_ok && image_ok;
+}
+
+bool bloom_script_lint_file(const char *json_path, uint32_t width, uint32_t height,
+                            BloomLintReport *out_report) {
+    if (!json_path || !out_report) return false;
+    memset(out_report, 0, sizeof(*out_report));
+
+    BloomGpu *gpu = bloom_gpu_create(nullptr, nullptr);
+    if (!gpu) return false;
+    BloomScene *scene = bloom_scene_create();
+    if (!scene) {
+        bloom_gpu_destroy(gpu);
+        return false;
+    }
+    LoadedScriptScene meta{};
+    if (!populate_scene_from_json(json_path, gpu, scene, &meta)) {
+        bloom_scene_destroy(scene);
+        bloom_gpu_destroy(gpu);
+        return false;
+    }
+    uint32_t vp_w = (width > 0u) ? width : meta.vp_w;
+    uint32_t vp_h = (height > 0u) ? height : meta.vp_h;
+
+    bool ok = bloom_gpu_render_headless(gpu, scene, vp_w, vp_h, true);
+    if (ok) {
+        BloomSdkSnapshot snap{};
+        ok = bloom_sdk_capture_snapshot(gpu, scene, vp_w, vp_h, &snap);
+        if (ok) {
+            ok = bloom_sdk_lint_snapshot(scene, &snap, out_report);
+            bloom_sdk_free_snapshot(&snap);
+        }
+    }
+    bloom_scene_destroy(scene);
+    bloom_gpu_destroy(gpu);
+    return ok;
 }
 
 struct PreviewApp {
