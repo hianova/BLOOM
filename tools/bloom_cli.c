@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct {
@@ -20,7 +22,10 @@ typedef struct {
 static const BloomCliTarget kKnownTargets[] = {
     {"libbloom.a",            "lib",  "Self-contained Metal 3 + C17 static library (embedded shaders)"},
     {"bloom",                 "cli",  "Unified BLOOM CLI entry point"},
+    {"bloom_cli",             "cli",  "Unified BLOOM CLI entry point"},
     {"test_bloom_core",       "test", "Layer 0/1 C17 core, BOBJ/BOBC, BLMW wire & streaming tests"},
+    {"test_spatial_qr",       "test", "SQR1 RS(24,16), 6-DoF PnP pose & temporal rigidity tracker tests"},
+    {"test_surveil",          "test", "Tactical multi-object Kalman tracker, tripwire & perimeter analytics tests"},
     {"test_bloom_metal",      "test", "7-gate Metal 3 TBDR 4K composite & idle zero-submit CI"},
     {"test_bloom_sdk",        "test", "Embodied UI SDK, 3D pixel pick & GPU visual localization CI"},
     {"test_bloom_m2",         "test", "Milestone 2 Flexbox, CJK, IME, UI Kit, PBR+KTX2, Camera & Early-Z CI"},
@@ -78,8 +83,10 @@ static void print_usage(const char *argv0) {
         "  render <scene.json>    Headless offline render to PNG / PPM / MP4 / WAV / Grounded QA (--view quad|front|top|iso)\n"
         "  track <video> --scene  Track 3D objects in MP4 via GPU BloomVision and emit SOUND video_trace JSON\n"
         "  analyze <video>        Open-scene real-time environment/behavior analyzer + Lean 4 policy emitter\n"
+        "  surveil <video>        Classic multi-object adaptive BG, Kalman tracker, tripwire & intrusion HUD\n"
         "  lint <scene.json>      Deterministic GPU-grounded UI/3D lint (0-token stdout on clean scenes)\n"
         "  preview <scene.json>   Interactive Cocoa + Metal 3 hot-reload preview window\n"
+        "  sqr <subcommand>       Spatial-QR 6-DoF AR tools (encode, decode, live)\n"
         "  run <target> [args...] Execute a discovered test/demo binary in the build directory\n",
         prog);
 }
@@ -586,6 +593,798 @@ static int cmd_preview(int argc, char **argv) {
     return bloom_script_preview_file(json_path, width, height);
 }
 
+static bool write_rgba8_as_ppm(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    if (!path || !rgba || w == 0u || h == 0u || w > 8192u || h > 8192u) return false;
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    if (fprintf(fp, "P6\n%u %u\n255\n", w, h) < 0) {
+        fclose(fp);
+        return false;
+    }
+    size_t row_rgb_len = (size_t)w * 3u;
+    uint8_t *row_rgb = (uint8_t *)malloc(row_rgb_len);
+    if (!row_rgb) {
+        fclose(fp);
+        return false;
+    }
+    bool ok = true;
+    for (uint32_t y = 0u; y < h; ++y) {
+        const uint8_t *srow = rgba + (size_t)y * (size_t)w * 4u;
+        for (uint32_t x = 0u; x < w; ++x) {
+            row_rgb[(size_t)x * 3u + 0u] = srow[(size_t)x * 4u + 0u];
+            row_rgb[(size_t)x * 3u + 1u] = srow[(size_t)x * 4u + 1u];
+            row_rgb[(size_t)x * 3u + 2u] = srow[(size_t)x * 4u + 2u];
+        }
+        if (fwrite(row_rgb, 1u, row_rgb_len, fp) != row_rgb_len) {
+            ok = false;
+            break;
+        }
+    }
+    free(row_rgb);
+    if (fclose(fp) != 0) ok = false;
+    return ok;
+}
+
+static bool ppm_next_token(FILE *fp, char *buf, size_t cap) {
+    if (!fp || !buf || cap < 2u) return false;
+    int ch = 0;
+    for (;;) {
+        ch = fgetc(fp);
+        if (ch == EOF) return false;
+        if (ch == '#') {
+            while (ch != '\n' && ch != EOF) ch = fgetc(fp);
+            continue;
+        }
+        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') break;
+    }
+    size_t n = 0u;
+    while (ch != EOF && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '#') {
+        if (n + 1u < cap) buf[n++] = (char)ch;
+        ch = fgetc(fp);
+    }
+    if (ch == '#') {
+        while (ch != '\n' && ch != EOF) ch = fgetc(fp);
+    }
+    buf[n] = '\0';
+    return n > 0u;
+}
+
+static bool load_ppm_p6_rgba8(const char *path, uint8_t **out_rgba, uint32_t *out_w, uint32_t *out_h) {
+    if (!path || !out_rgba || !out_w || !out_h) return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    char tok[64];
+    if (!ppm_next_token(fp, tok, sizeof(tok)) || strcmp(tok, "P6") != 0) {
+        fclose(fp);
+        return false;
+    }
+    char w_tok[64], h_tok[64], m_tok[64];
+    if (!ppm_next_token(fp, w_tok, sizeof(w_tok)) ||
+        !ppm_next_token(fp, h_tok, sizeof(h_tok)) ||
+        !ppm_next_token(fp, m_tok, sizeof(m_tok))) {
+        fclose(fp);
+        return false;
+    }
+    char *ew = NULL, *eh = NULL, *em = NULL;
+    unsigned long w_ul = strtoul(w_tok, &ew, 10);
+    unsigned long h_ul = strtoul(h_tok, &eh, 10);
+    unsigned long m_ul = strtoul(m_tok, &em, 10);
+    if (!ew || *ew != '\0' || !eh || *eh != '\0' || !em || *em != '\0' ||
+        w_ul == 0ul || h_ul == 0ul || w_ul > 8192ul || h_ul > 8192ul || m_ul != 255ul) {
+        fclose(fp);
+        return false;
+    }
+    uint32_t w = (uint32_t)w_ul;
+    uint32_t h = (uint32_t)h_ul;
+    size_t rgb_bytes = (size_t)w * (size_t)h * 3u;
+    size_t rgba_bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *rgb = (uint8_t *)malloc(rgb_bytes);
+    uint8_t *rgba = (uint8_t *)malloc(rgba_bytes);
+    if (!rgb || !rgba) {
+        free(rgb);
+        free(rgba);
+        fclose(fp);
+        return false;
+    }
+    if (fread(rgb, 1u, rgb_bytes, fp) != rgb_bytes) {
+        free(rgb);
+        free(rgba);
+        fclose(fp);
+        return false;
+    }
+    fclose(fp);
+    size_t px_cnt = (size_t)w * (size_t)h;
+    for (size_t i = 0u; i < px_cnt; ++i) {
+        rgba[i * 4u + 0u] = rgb[i * 3u + 0u];
+        rgba[i * 4u + 1u] = rgb[i * 3u + 1u];
+        rgba[i * 4u + 2u] = rgb[i * 3u + 2u];
+        rgba[i * 4u + 3u] = 255u;
+    }
+    free(rgb);
+    *out_rgba = rgba;
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
+static bool probe_media_dims_ffprobe(const char *path, uint32_t *out_w, uint32_t *out_h) {
+    if (!path || !out_w || !out_h) return false;
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        const char *args[] = {
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
+            path, NULL
+        };
+        execvp("ffprobe", (char *const *)args);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    char buf[128];
+    size_t used = 0u;
+    while (used + 1u < sizeof(buf)) {
+        ssize_t n = read(pipefd[0], buf + used, sizeof(buf) - 1u - used);
+        if (n <= 0) break;
+        used += (size_t)n;
+    }
+    close(pipefd[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    buf[used] = '\0';
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) return false;
+
+    unsigned int w = 0u, h = 0u;
+    if (sscanf(buf, "%ux%u", &w, &h) != 2 || w < 16u || h < 16u || w > 8192u || h > 8192u) {
+        return false;
+    }
+    *out_w = (uint32_t)w;
+    *out_h = (uint32_t)h;
+    return true;
+}
+
+static bool load_media_ffmpeg_rgba8(const char *path, uint8_t **out_rgba, uint32_t *out_w, uint32_t *out_h) {
+    uint32_t w = 0u, h = 0u;
+    if (!probe_media_dims_ffprobe(path, &w, &h)) return false;
+
+    size_t frame_bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *rgba = (uint8_t *)malloc(frame_bytes);
+    if (!rgba) return false;
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        free(rgba);
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        free(rgba);
+        return false;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        const char *args[] = {
+            "ffmpeg", "-v", "error", "-i", path,
+            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-", NULL
+        };
+        execvp("ffmpeg", (char *const *)args);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    size_t got = 0u;
+    while (got < frame_bytes) {
+        ssize_t n = read(pipefd[0], rgba + got, frame_bytes - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(pipefd[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || got < frame_bytes) {
+        free(rgba);
+        return false;
+    }
+    *out_rgba = rgba;
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
+static bool write_sqr_svg(const char *path, const uint8_t matrix[BLOOM_SQR_MATRIX_CELLS],
+                          uint32_t module_px, const BloomSpatialQrPayload *p) {
+    if (!path || !matrix || !p) return false;
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    uint32_t dim_px = BLOOM_SQR_RENDER_DIM * module_px;
+    fprintf(fp,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %u %u\" "
+            "width=\"%u\" height=\"%u\" shape-rendering=\"crispEdges\">\n"
+            "  <!-- SQR1 tag_id=%u size_mm=%u affordance=0x%04x bbox=(%u,%u,%u) env=%u policy=%u crc16=0x%04x -->\n"
+            "  <rect width=\"%u\" height=\"%u\" fill=\"#ffffff\"/>\n",
+            BLOOM_SQR_RENDER_DIM, BLOOM_SQR_RENDER_DIM, dim_px, dim_px,
+            p->tag_id, p->phys_size_mm, p->affordance_flags,
+            p->bbox_half_mm[0], p->bbox_half_mm[1], p->bbox_half_mm[2],
+            bloom_sqr_env_kind(p), bloom_sqr_policy_action(p), p->crc16,
+            BLOOM_SQR_RENDER_DIM, BLOOM_SQR_RENDER_DIM);
+    for (uint32_t r = 0u; r < BLOOM_SQR_MATRIX_DIM; ++r) {
+        for (uint32_t c = 0u; c < BLOOM_SQR_MATRIX_DIM; ++c) {
+            if (matrix[r * BLOOM_SQR_MATRIX_DIM + c] != 0u) {
+                fprintf(fp, "  <rect x=\"%u\" y=\"%u\" width=\"1\" height=\"1\" fill=\"#000000\"/>\n",
+                        c + BLOOM_SQR_QUIET_DIM, r + BLOOM_SQR_QUIET_DIM);
+            }
+        }
+    }
+    fprintf(fp, "</svg>\n");
+    bool ok = (ferror(fp) == 0);
+    if (fclose(fp) != 0) ok = false;
+    return ok;
+}
+
+static bool write_sqr_json(const char *path, uint32_t w, uint32_t h,
+                           const BloomSpatialQrDetection *dets, uint32_t det_cnt) {
+    if (!path) return false;
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    fprintf(fp, "{\n  \"width\": %u,\n  \"height\": %u,\n  \"count\": %u,\n  \"detections\": [\n",
+            w, h, det_cnt);
+    for (uint32_t i = 0u; i < det_cnt; ++i) {
+        const BloomSpatialQrDetection *d = &dets[i];
+        const BloomSpatialQrPayload *p = &d->payload;
+        fprintf(fp,
+                "    {\n"
+                "      \"tag_id\": %u,\n"
+                "      \"phys_size_mm\": %u,\n"
+                "      \"affordance_flags\": %u,\n"
+                "      \"bbox_half_mm\": [%u, %u, %u],\n"
+                "      \"env_kind\": %u,\n"
+                "      \"policy_action\": %u,\n"
+                "      \"crc16\": %u,\n"
+                "      \"ecc_errors_corrected\": %u,\n"
+                "      \"pos_m\": [%.6f, %.6f, %.6f],\n"
+                "      \"quat\": [%.6f, %.6f, %.6f, %.6f],\n"
+                "      \"euler_ypr\": [%.6f, %.6f, %.6f],\n"
+                "      \"corners_px\": [%.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f],\n"
+                "      \"reproj_err_px\": %.4f\n"
+                "    }%s\n",
+                p->tag_id, p->phys_size_mm, p->affordance_flags,
+                p->bbox_half_mm[0], p->bbox_half_mm[1], p->bbox_half_mm[2],
+                bloom_sqr_env_kind(p), bloom_sqr_policy_action(p),
+                p->crc16, d->ecc_errors_corrected,
+                (double)d->pos_m[0], (double)d->pos_m[1], (double)d->pos_m[2],
+                (double)d->quat[0], (double)d->quat[1], (double)d->quat[2], (double)d->quat[3],
+                (double)d->euler_ypr[0], (double)d->euler_ypr[1], (double)d->euler_ypr[2],
+                (double)d->corners_px[0], (double)d->corners_px[1],
+                (double)d->corners_px[2], (double)d->corners_px[3],
+                (double)d->corners_px[4], (double)d->corners_px[5],
+                (double)d->corners_px[6], (double)d->corners_px[7],
+                (double)d->reproj_err_px,
+                (i + 1u < det_cnt) ? "," : "");
+    }
+    fprintf(fp, "  ]\n}\n");
+    bool ok = (ferror(fp) == 0);
+    if (fclose(fp) != 0) ok = false;
+    return ok;
+}
+
+static uint16_t parse_hex_u16(const char *s, uint16_t def_val) {
+    if (!s || !s[0]) return def_val;
+    char *endp = NULL;
+    unsigned long v = strtoul(s, &endp, 0);
+    if (!endp || *endp != '\0') {
+        v = strtoul(s, &endp, 16);
+        if (!endp || *endp != '\0') return def_val;
+    }
+    if (v > 65535ul) v = 65535ul;
+    return (uint16_t)v;
+}
+
+static int cmd_sqr_encode(int argc, char **argv) {
+    uint16_t tag_id = 1u;
+    uint16_t size_mm = 100u;
+    uint16_t affordance = 0u;
+    uint16_t bbox[3] = {50u, 50u, 50u};
+    bool has_bbox = false;
+    uint8_t env = 0u;
+    uint8_t policy = 0u;
+    uint32_t module_px = 16u;
+    const char *out_ppm = NULL;
+    const char *out_svg = NULL;
+
+    for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
+        const char *a = argv[ui];
+        if (strcmp(a, "--id") == 0 && ui + 1u < (size_t)argc) {
+            tag_id = (uint16_t)parse_u32_clamped(argv[++ui], 1u, 0u, 65535u);
+        } else if (strcmp(a, "--size-mm") == 0 && ui + 1u < (size_t)argc) {
+            size_mm = (uint16_t)parse_u32_clamped(argv[++ui], 100u, 1u, 65535u);
+        } else if (strcmp(a, "--affordance") == 0 && ui + 1u < (size_t)argc) {
+            affordance = parse_hex_u16(argv[++ui], 0u);
+        } else if (strcmp(a, "--bbox") == 0 && ui + 1u < (size_t)argc) {
+            unsigned int hx = 0u, hy = 0u, hz = 0u;
+            if (sscanf(argv[++ui], "%u,%u,%u", &hx, &hy, &hz) != 3) {
+                fprintf(stderr, "Invalid --bbox format (expected hx,hy,hz in mm)\n");
+                return 2;
+            }
+            bbox[0] = (uint16_t)(hx > 65535u ? 65535u : hx);
+            bbox[1] = (uint16_t)(hy > 65535u ? 65535u : hy);
+            bbox[2] = (uint16_t)(hz > 65535u ? 65535u : hz);
+            has_bbox = true;
+        } else if (strcmp(a, "--env") == 0 && ui + 1u < (size_t)argc) {
+            env = (uint8_t)parse_u32_clamped(argv[++ui], 0u, 0u, 4u);
+        } else if (strcmp(a, "--policy") == 0 && ui + 1u < (size_t)argc) {
+            policy = (uint8_t)parse_u32_clamped(argv[++ui], 0u, 0u, 3u);
+        } else if (strcmp(a, "--module-px") == 0 && ui + 1u < (size_t)argc) {
+            module_px = parse_u32_clamped(argv[++ui], 16u, 2u, 64u);
+        } else if (strcmp(a, "--out-ppm") == 0 && ui + 1u < (size_t)argc) {
+            out_ppm = argv[++ui];
+        } else if (strcmp(a, "--out-svg") == 0 && ui + 1u < (size_t)argc) {
+            out_svg = argv[++ui];
+        } else {
+            fprintf(stderr, "Unknown or incomplete sqr encode option: %s\n", a);
+            return 2;
+        }
+    }
+
+    if (!has_bbox) {
+        uint16_t half = (uint16_t)(size_mm / 2u);
+        if (half == 0u) half = 1u;
+        bbox[0] = half;
+        bbox[1] = half;
+        bbox[2] = half;
+    }
+
+    BloomSpatialQrPayload payload = {0};
+    payload.magic_ver = BLOOM_SQR_MAGIC_VER;
+    payload.env_policy = bloom_sqr_pack_env_policy(env, policy);
+    payload.tag_id = tag_id;
+    payload.phys_size_mm = size_mm;
+    payload.affordance_flags = affordance;
+    payload.bbox_half_mm[0] = bbox[0];
+    payload.bbox_half_mm[1] = bbox[1];
+    payload.bbox_half_mm[2] = bbox[2];
+    payload.crc16 = bloom_sqr_crc16((const uint8_t *)&payload, 14u);
+
+    uint8_t matrix[BLOOM_SQR_MATRIX_CELLS];
+    if (!bloom_sqr_encode(&payload, matrix)) {
+        fprintf(stderr, "[BLOOM sqr encode] Encoding failed\n");
+        return 1;
+    }
+
+    uint32_t dim_px = BLOOM_SQR_RENDER_DIM * module_px;
+    if (out_ppm) {
+        size_t rgba_bytes = (size_t)dim_px * (size_t)dim_px * 4u;
+        uint8_t *rgba = (uint8_t *)malloc(rgba_bytes);
+        if (!rgba) return 1;
+        bloom_sqr_render_rgba8(matrix, module_px, rgba, dim_px);
+        bool ok = write_rgba8_as_ppm(out_ppm, rgba, dim_px, dim_px);
+        free(rgba);
+        if (!ok) {
+            fprintf(stderr, "[BLOOM sqr encode] Failed writing PPM '%s'\n", out_ppm);
+            return 1;
+        }
+    }
+    if (out_svg && !write_sqr_svg(out_svg, matrix, module_px, &payload)) {
+        fprintf(stderr, "[BLOOM sqr encode] Failed writing SVG '%s'\n", out_svg);
+        return 1;
+    }
+
+    printf("BLOOM SQR ENCODE OK: id=%u size_mm=%u affordance=0x%04x bbox=(%u,%u,%u) "
+           "env=%u policy=%u crc16=0x%04x dim=%ux%u\n",
+           payload.tag_id, payload.phys_size_mm, payload.affordance_flags,
+           payload.bbox_half_mm[0], payload.bbox_half_mm[1], payload.bbox_half_mm[2],
+           env, policy, payload.crc16, dim_px, dim_px);
+    return 0;
+}
+
+static int cmd_sqr_decode(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: bloom sqr decode <in.ppm|in.mp4> [--fx F] [--fy F] "
+                "[--out-json J] [--out-overlay-ppm P]\n");
+        return 2;
+    }
+    const char *in_path = NULL;
+    const char *out_json = NULL;
+    const char *out_overlay_ppm = NULL;
+    float fx = 0.0f;
+    float fy = 0.0f;
+
+    for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
+        const char *a = argv[ui];
+        if (strcmp(a, "--fx") == 0 && ui + 1u < (size_t)argc) {
+            fx = (float)strtod(argv[++ui], NULL);
+        } else if (strcmp(a, "--fy") == 0 && ui + 1u < (size_t)argc) {
+            fy = (float)strtod(argv[++ui], NULL);
+        } else if (strcmp(a, "--out-json") == 0 && ui + 1u < (size_t)argc) {
+            out_json = argv[++ui];
+        } else if (strcmp(a, "--out-overlay-ppm") == 0 && ui + 1u < (size_t)argc) {
+            out_overlay_ppm = argv[++ui];
+        } else if (a[0] != '-' && !in_path) {
+            in_path = a;
+        } else {
+            fprintf(stderr, "Unknown or incomplete sqr decode option: %s\n", a);
+            return 2;
+        }
+    }
+    if (!in_path) {
+        fprintf(stderr, "Usage: bloom sqr decode <in.ppm|in.mp4> [--fx F] [--fy F] "
+                        "[--out-json J] [--out-overlay-ppm P]\n");
+        return 2;
+    }
+
+    uint8_t *rgba = NULL;
+    uint32_t w = 0u, h = 0u;
+    if (!load_ppm_p6_rgba8(in_path, &rgba, &w, &h)) {
+        if (!load_media_ffmpeg_rgba8(in_path, &rgba, &w, &h)) {
+            fprintf(stderr, "[BLOOM sqr decode] Failed loading '%s' as PPM P6 or via ffmpeg\n", in_path);
+            return 1;
+        }
+    }
+
+    BloomSpatialQrDetectOpts opts = {0};
+    opts.fx = fx;
+    opts.fy = fy;
+    opts.cx = 0.5f * (float)w;
+    opts.cy = 0.5f * (float)h;
+    opts.max_detections = BLOOM_SQR_MAX_DETECTIONS;
+
+    BloomSpatialQrDetection dets[BLOOM_SQR_MAX_DETECTIONS];
+    memset(dets, 0, sizeof(dets));
+    uint32_t det_cnt = 0u;
+    bloom_sqr_detect_and_decode(rgba, w, h, &opts, dets, BLOOM_SQR_MAX_DETECTIONS, &det_cnt);
+
+    if (out_overlay_ppm) {
+        for (uint32_t i = 0u; i < det_cnt; ++i) {
+            bloom_sqr_draw_ar_overlay_rgba8(rgba, w, h, &opts, &dets[i]);
+        }
+        if (!write_rgba8_as_ppm(out_overlay_ppm, rgba, w, h)) {
+            fprintf(stderr, "[BLOOM sqr decode] Failed writing overlay PPM '%s'\n", out_overlay_ppm);
+            free(rgba);
+            return 1;
+        }
+    }
+    free(rgba);
+
+    if (out_json && !write_sqr_json(out_json, w, h, dets, det_cnt)) {
+        fprintf(stderr, "[BLOOM sqr decode] Failed writing JSON '%s'\n", out_json);
+        return 1;
+    }
+
+    printf("BLOOM SQR DECODE %s: img=%ux%u count=%u\n",
+           det_cnt > 0u ? "OK" : "NONE", w, h, det_cnt);
+    for (uint32_t i = 0u; i < det_cnt; ++i) {
+        const BloomSpatialQrDetection *d = &dets[i];
+        printf("  [%u] tag_id=%u size_mm=%u aff=0x%04x ecc=%u pos=(%.3f,%.3f,%.3f)m "
+               "ypr=(%.3f,%.3f,%.3f)rad reproj=%.3fpx\n",
+               i, d->payload.tag_id, d->payload.phys_size_mm, d->payload.affordance_flags,
+               d->ecc_errors_corrected,
+               (double)d->pos_m[0], (double)d->pos_m[1], (double)d->pos_m[2],
+               (double)d->euler_ypr[0], (double)d->euler_ypr[1], (double)d->euler_ypr[2],
+               (double)d->reproj_err_px);
+    }
+    return det_cnt > 0u ? 0 : 1;
+}
+
+static int cmd_sqr_live(int argc, char **argv) {
+    uint32_t width = 1280u;
+    uint32_t height = 720u;
+    uint32_t frames = 0u;
+    bool headless = false;
+    float fx = 0.0f;
+    float fy = 0.0f;
+
+    for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
+        const char *a = argv[ui];
+        if (strcmp(a, "--width") == 0 && ui + 1u < (size_t)argc) {
+            width = parse_u32_clamped(argv[++ui], 1280u, 160u, 3840u);
+        } else if (strcmp(a, "--height") == 0 && ui + 1u < (size_t)argc) {
+            height = parse_u32_clamped(argv[++ui], 720u, 120u, 2160u);
+        } else if (strcmp(a, "--frames") == 0 && ui + 1u < (size_t)argc) {
+            frames = parse_u32_clamped(argv[++ui], 5u, 1u, 100000u);
+        } else if (strcmp(a, "--headless") == 0) {
+            headless = true;
+        } else if (strcmp(a, "--fx") == 0 && ui + 1u < (size_t)argc) {
+            fx = (float)strtod(argv[++ui], NULL);
+        } else if (strcmp(a, "--fy") == 0 && ui + 1u < (size_t)argc) {
+            fy = (float)strtod(argv[++ui], NULL);
+        } else {
+            fprintf(stderr, "Unknown or incomplete sqr live option: %s\n", a);
+            return 2;
+        }
+    }
+    return bloom_sqr_live_mac(width, height, frames, headless, fx, fy);
+}
+
+static int cmd_sqr(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: bloom sqr <encode|decode|live> [options...]\n"
+                "  encode --id <u16> [--size-mm <u16>] [--affordance <hex>] [--bbox <hx,hy,hz>]\n"
+                "         [--env <0..4>] [--policy <0..3>] [--module-px <n>] [--out-ppm <p>] [--out-svg <p>]\n"
+                "  decode <in.ppm|in.mp4> [--fx <f>] [--fy <f>] [--out-json <p>] [--out-overlay-ppm <p>]\n"
+                "  live   [--width <w>] [--height <h>] [--frames <max>] [--headless]\n");
+        return 2;
+    }
+    const char *sub = argv[0];
+    if (strcmp(sub, "encode") == 0) {
+        return cmd_sqr_encode(argc - 1, argv + 1);
+    }
+    if (strcmp(sub, "decode") == 0) {
+        return cmd_sqr_decode(argc - 1, argv + 1);
+    }
+    if (strcmp(sub, "live") == 0) {
+        return cmd_sqr_live(argc - 1, argv + 1);
+    }
+    fprintf(stderr, "Unknown sqr subcommand: %s\n", sub);
+    return 2;
+}
+
+static bool parse_float4_csv(const char *s, float out[4]) {
+    if (!s) return false;
+    double a = 0.0, b = 0.0, c = 0.0, d = 0.0;
+    if (sscanf(s, "%lf,%lf,%lf,%lf", &a, &b, &c, &d) != 4) return false;
+    out[0] = (float)a;
+    out[1] = (float)b;
+    out[2] = (float)c;
+    out[3] = (float)d;
+    return true;
+}
+
+static int cmd_surveil(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: bloom surveil <in.mp4> [--zone x0,y0,x1,y1] [--tripwire x0,y0,x1,y1]\n"
+                "                     [--loiter-sec <f>] [--abandon-sec <f>] [--max-frames <n>]\n"
+                "                     [--out-json <p>] [--out-overlay-ppm <p>]\n");
+        return 2;
+    }
+    const char *in_path = NULL;
+    const char *out_json = NULL;
+    const char *out_overlay_ppm = NULL;
+    uint32_t max_frames = 240u;
+
+    BloomSurvConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fps = 30.0f;
+    cfg.bg_alpha = 0.04f;
+    cfg.fg_thresh = 24.0f;
+    cfg.loiter_sec = 1.5f;
+    cfg.abandon_sec = 3.0f;
+    cfg.speed_hazard_thresh = 0.45f;
+    cfg.max_coast_frames = 8u;
+    cfg.min_blob_pixels = 10u;
+
+    for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
+        const char *a = argv[ui];
+        if (strcmp(a, "--zone") == 0 && ui + 1u < (size_t)argc) {
+            float v[4];
+            if (!parse_float4_csv(argv[++ui], v)) {
+                fprintf(stderr, "Invalid --zone format (expected x0,y0,x1,y1)\n");
+                return 2;
+            }
+            if (cfg.num_zones < BLOOM_SURV_MAX_ZONES) {
+                cfg.zones[cfg.num_zones++] = (BloomSurvZone){v[0], v[1], v[2], v[3], 0u, {0}};
+            }
+        } else if (strcmp(a, "--tripwire") == 0 && ui + 1u < (size_t)argc) {
+            float v[4];
+            if (!parse_float4_csv(argv[++ui], v)) {
+                fprintf(stderr, "Invalid --tripwire format (expected x0,y0,x1,y1)\n");
+                return 2;
+            }
+            if (cfg.num_tripwires < BLOOM_SURV_MAX_TRIPWIRES) {
+                cfg.tripwires[cfg.num_tripwires++] =
+                    (BloomSurvTripwire){v[0], v[1], v[2], v[3], 0u, 0u};
+            }
+        } else if (strcmp(a, "--loiter-sec") == 0 && ui + 1u < (size_t)argc) {
+            cfg.loiter_sec = (float)strtod(argv[++ui], NULL);
+        } else if (strcmp(a, "--abandon-sec") == 0 && ui + 1u < (size_t)argc) {
+            cfg.abandon_sec = (float)strtod(argv[++ui], NULL);
+        } else if (strcmp(a, "--max-frames") == 0 && ui + 1u < (size_t)argc) {
+            max_frames = parse_u32_clamped(argv[++ui], 240u, 1u, 10000u);
+        } else if (strcmp(a, "--out-json") == 0 && ui + 1u < (size_t)argc) {
+            out_json = argv[++ui];
+        } else if (strcmp(a, "--out-overlay-ppm") == 0 && ui + 1u < (size_t)argc) {
+            out_overlay_ppm = argv[++ui];
+        } else if (a[0] != '-' && !in_path) {
+            in_path = a;
+        } else {
+            fprintf(stderr, "Unknown or incomplete surveil option: %s\n", a);
+            return 2;
+        }
+    }
+    if (!in_path) {
+        fprintf(stderr, "Usage: bloom surveil <in.mp4> [...]\n");
+        return 2;
+    }
+    if (cfg.num_zones == 0u) {
+        cfg.zones[cfg.num_zones++] = (BloomSurvZone){0.25f, 0.65f, 0.75f, 0.98f, 0u, {0}};
+    }
+    if (cfg.num_tripwires == 0u) {
+        cfg.tripwires[cfg.num_tripwires++] =
+            (BloomSurvTripwire){0.05f, 0.55f, 0.95f, 0.55f, 0u, 0u};
+    }
+
+    uint32_t w = 320u, h = 240u;
+    if (!probe_media_dims_ffprobe(in_path, &w, &h)) {
+        fprintf(stderr, "[BLOOM surveil] Failed probing '%s'\n", in_path);
+        return 1;
+    }
+    uint32_t dec_w = 320u;
+    uint32_t dec_h = (w > 0u) ? ((h * dec_w) / w) : 240u;
+    if (dec_h < 64u) dec_h = 64u;
+    if ((dec_h & 1u) != 0u) dec_h++;
+
+    char scale_arg[64], maxf_arg[32];
+    snprintf(scale_arg, sizeof(scale_arg), "scale=%u:%u", dec_w, dec_h);
+    snprintf(maxf_arg, sizeof(maxf_arg), "%u", max_frames);
+
+    size_t frame_bytes = (size_t)dec_w * (size_t)dec_h * 4u;
+    uint8_t *frame = (uint8_t *)malloc(frame_bytes);
+    uint8_t *peak_hud = out_overlay_ppm ? (uint8_t *)malloc(frame_bytes) : NULL;
+    if (!frame || (out_overlay_ppm && !peak_hud)) {
+        free(frame);
+        free(peak_hud);
+        return 1;
+    }
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        free(frame);
+        free(peak_hud);
+        return 1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        free(frame);
+        free(peak_hud);
+        return 1;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        const char *args[] = {
+            "ffmpeg", "-v", "error", "-i", in_path,
+            "-vf", scale_arg, "-frames:v", maxf_arg,
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-", NULL
+        };
+        execvp("ffmpeg", (char *const *)args);
+        _exit(127);
+    }
+    close(pipefd[1]);
+
+    static BloomSurvState surv_st;
+    bloom_surv_init(&surv_st, &cfg);
+    static BloomSqrTracker sqr_tr;
+    bloom_sqr_tracker_init(&sqr_tr, 0.45f, 0.40f, 8u);
+
+    BloomSpatialQrDetectOpts sqr_opts = {
+        (float)dec_w, (float)dec_w, 0.5f * (float)dec_w, 0.5f * (float)dec_h,
+        BLOOM_SQR_MAX_DETECTIONS
+    };
+    BloomSpatialQrDetection sqr_raw[BLOOM_SQR_MAX_DETECTIONS];
+    BloomSpatialQrDetection sqr_sm[BLOOM_SQR_MAX_DETECTIONS];
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    uint32_t frames = 0u, max_conc_tracks = 0u, sqr_total = 0u;
+    bool has_peak = false;
+    uint32_t peak_score = 0u;
+
+    while (frames < max_frames) {
+        size_t got = 0u;
+        while (got < frame_bytes) {
+            ssize_t n = read(pipefd[0], frame + got, frame_bytes - got);
+            if (n <= 0) break;
+            got += (size_t)n;
+        }
+        if (got < frame_bytes) break;
+
+        uint32_t tr_cnt = bloom_surv_step_rgba8(&surv_st, frame, dec_w, dec_h);
+        if (tr_cnt > max_conc_tracks) max_conc_tracks = tr_cnt;
+
+        uint32_t raw_cnt = 0u;
+        bloom_sqr_detect_and_decode(frame, dec_w, dec_h, &sqr_opts, sqr_raw,
+                                    BLOOM_SQR_MAX_DETECTIONS, &raw_cnt);
+        uint32_t trk_cnt = bloom_sqr_tracker_update(&sqr_tr, sqr_raw, raw_cnt, sqr_sm,
+                                                    BLOOM_SQR_MAX_DETECTIONS);
+        if (raw_cnt > 0u) sqr_total += raw_cnt;
+
+        uint32_t score = tr_cnt + (surv_st.total_alerts > 0u ? 10u : 0u);
+        if (peak_hud && (!has_peak || score >= peak_score)) {
+            peak_score = score;
+            has_peak = true;
+            memcpy(peak_hud, frame, frame_bytes);
+            bloom_surv_draw_hud_rgba8(&surv_st, peak_hud, dec_w, dec_h);
+            for (uint32_t i = 0u; i < trk_cnt; ++i) {
+                if (sqr_sm[i].found) {
+                    bloom_sqr_draw_ar_overlay_rgba8(peak_hud, dec_w, dec_h, &sqr_opts, &sqr_sm[i]);
+                }
+            }
+        }
+        frames++;
+    }
+    close(pipefd[0]);
+    int st_wait = 0;
+    waitpid(pid, &st_wait, 0);
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double elapsed_ms = ((double)(t1.tv_sec - t0.tv_sec) * 1e3) +
+                        ((double)(t1.tv_nsec - t0.tv_nsec) * 1e-6);
+
+    if (out_overlay_ppm && peak_hud && has_peak) {
+        (void)write_rgba8_as_ppm(out_overlay_ppm, peak_hud, dec_w, dec_h);
+    }
+
+    if (out_json) {
+        FILE *fp = fopen(out_json, "wb");
+        if (fp) {
+            fprintf(fp,
+                    "{\n"
+                    "  \"input\": \"%s\",\n"
+                    "  \"width\": %u,\n"
+                    "  \"height\": %u,\n"
+                    "  \"frames\": %u,\n"
+                    "  \"elapsed_ms\": %.2f,\n"
+                    "  \"fps\": %.2f,\n"
+                    "  \"unique_tracks\": %u,\n"
+                    "  \"max_concurrent_tracks\": %u,\n"
+                    "  \"tripwire_in\": %u,\n"
+                    "  \"tripwire_out\": %u,\n"
+                    "  \"total_alerts\": %u,\n"
+                    "  \"global_alert_mask\": %u,\n"
+                    "  \"sqr_detections\": %u,\n"
+                    "  \"sqr_rigidity_tamper\": %s,\n"
+                    "  \"alerts\": [\n",
+                    in_path, dec_w, dec_h, frames, elapsed_ms,
+                    (elapsed_ms > 0.0) ? ((double)frames * 1000.0 / elapsed_ms) : 0.0,
+                    (surv_st.next_track_id > 0u) ? (surv_st.next_track_id - 1u) : 0u,
+                    max_conc_tracks, surv_st.total_in, surv_st.total_out,
+                    surv_st.total_alerts, surv_st.global_alert_mask, sqr_total,
+                    sqr_tr.rigidity_tamper ? "true" : "false");
+            for (uint32_t i = 0u; i < surv_st.num_alerts; ++i) {
+                const BloomSurvAlert *al = &surv_st.alerts[i];
+                fprintf(fp,
+                        "    {\"frame\": %u, \"track_id\": %u, \"kind\": \"%s\", "
+                        "\"x\": %.3f, \"y\": %.3f, \"speed\": %.3f}%s\n",
+                        al->frame_idx, al->track_id, bloom_surv_alert_str(al->kind),
+                        (double)al->x, (double)al->y, (double)al->speed,
+                        (i + 1u < surv_st.num_alerts) ? "," : "");
+            }
+            fprintf(fp, "  ]\n}\n");
+            fclose(fp);
+        }
+    }
+
+    printf("BLOOM SURVEIL OK: frames=%u (%ux%u) %.2fms (%.1f fps) tracks=%u(max_conc=%u) "
+           "in=%u out=%u alerts=%u mask=0x%02x sqr=%u tamper=%u\n",
+           frames, dec_w, dec_h, elapsed_ms,
+           (elapsed_ms > 0.0) ? ((double)frames * 1000.0 / elapsed_ms) : 0.0,
+           (surv_st.next_track_id > 0u) ? (surv_st.next_track_id - 1u) : 0u,
+           max_conc_tracks, surv_st.total_in, surv_st.total_out,
+           surv_st.total_alerts, surv_st.global_alert_mask, sqr_total,
+           sqr_tr.rigidity_tamper ? 1u : 0u);
+
+    free(frame);
+    free(peak_hud);
+    return (frames > 0u) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc <= 1) {
         print_usage(argv[0]);
@@ -621,11 +1420,17 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "analyze") == 0) {
         return cmd_analyze(argc - 2, argv + 2);
     }
+    if (strcmp(cmd, "surveil") == 0) {
+        return cmd_surveil(argc - 2, argv + 2);
+    }
     if (strcmp(cmd, "lint") == 0) {
         return cmd_lint(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "preview") == 0) {
         return cmd_preview(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "sqr") == 0) {
+        return cmd_sqr(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "run") == 0) {
         return cmd_run(argc - 2, argv + 2);

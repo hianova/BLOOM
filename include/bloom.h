@@ -19,5 +19,19 @@
 #include "bloom_mesh_builder.h"
 #include "bloom_audio.h"
 #include "bloom_script.h"
+#include "bloom_spatial_qr.h"
+#include "bloom_surveil.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Run live macOS AVFoundation + Metal/Cocoa Spatial-QR AR preview (headless smoke supported). */
+int bloom_sqr_live_mac(uint32_t width, uint32_t height, uint32_t max_frames,
+                       bool headless, float fx, float fy);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* BLOOM_UMBRELLA_H */

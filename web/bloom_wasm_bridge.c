@@ -4,6 +4,8 @@
 #include "bloom_camera.h"
 #include "bloom_mesh_builder.h"
 #include "bloom_scene.h"
+#include "bloom_spatial_qr.h"
+#include "bloom_surveil.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -430,4 +432,251 @@ uint32_t bloom_w_sync_frame(BloomScene *sc, uint32_t vp_w, uint32_t vp_h, BloomW
     out_desc->template_vtx_cnt = vtx_cnt;
     out_desc->template_idx_bytes = idx_bytes;
     return 1u;
+}
+
+/* ============================================================================
+ * Spatial-QR (SQR1) Freestanding WASM Bridge (Static Buffers, 0 malloc/free)
+ * ============================================================================ */
+
+#define BLOOM_WASM_SQR_MAX_W        1280u
+#define BLOOM_WASM_SQR_MAX_H        720u
+#define BLOOM_WASM_SQR_FRAME_CAP    (BLOOM_WASM_SQR_MAX_W * BLOOM_WASM_SQR_MAX_H * 4u)
+#define BLOOM_WASM_SQR_MAX_MOD_PX   32u
+#define BLOOM_WASM_SQR_TAG_MAX_SIDE (BLOOM_SQR_RENDER_DIM * BLOOM_WASM_SQR_MAX_MOD_PX)
+#define BLOOM_WASM_SQR_TAG_RGBA_CAP (BLOOM_WASM_SQR_TAG_MAX_SIDE * BLOOM_WASM_SQR_TAG_MAX_SIDE * 4u)
+
+BLOOM_STATIC_ASSERT(sizeof(BloomSpatialQrPayload) == 16u,
+                    "BloomSpatialQrPayload must be 16 bytes");
+BLOOM_STATIC_ASSERT(sizeof(BloomSpatialQrDetection) == 96u,
+                    "BloomSpatialQrDetection must be 96 bytes");
+
+static uint8_t                 g_sqr_frame_buf[BLOOM_WASM_SQR_FRAME_CAP];
+static uint8_t                 g_sqr_matrix[BLOOM_SQR_MATRIX_CELLS];
+static uint8_t                 g_sqr_tag_rgba[BLOOM_WASM_SQR_TAG_RGBA_CAP];
+static BloomSpatialQrDetection g_sqr_dets[BLOOM_SQR_MAX_DETECTIONS];
+static BloomSpatialQrPayload   g_sqr_enc_payload;
+static BloomSqrTracker         g_sqr_tracker;
+static uint32_t                g_sqr_tracker_inited = 0u;
+static BloomSurvState          g_surv_state;
+static uint32_t                g_surv_inited = 0u;
+static uint32_t                g_surv_stats[8];
+static uint32_t                g_sqr_det_count = 0u;
+
+uint32_t bloom_wasm_sqr_sizeof_payload(void)    { return (uint32_t)sizeof(BloomSpatialQrPayload); }
+uint32_t bloom_wasm_sqr_sizeof_detection(void)  { return (uint32_t)sizeof(BloomSpatialQrDetection); }
+uint32_t bloom_wasm_sqr_max_detections(void)    { return BLOOM_SQR_MAX_DETECTIONS; }
+uint32_t bloom_wasm_sqr_get_frame_cap(void)     { return BLOOM_WASM_SQR_FRAME_CAP; }
+uint32_t bloom_wasm_sqr_get_tag_rgba_cap(void)  { return BLOOM_WASM_SQR_TAG_RGBA_CAP; }
+
+uint8_t *bloom_wasm_sqr_get_frame_ptr(void)     { return g_sqr_frame_buf; }
+uint8_t *bloom_wasm_sqr_get_matrix_ptr(void)    { return g_sqr_matrix; }
+uint8_t *bloom_wasm_sqr_get_tag_rgba_ptr(void)  { return g_sqr_tag_rgba; }
+BloomSpatialQrDetection *bloom_wasm_sqr_get_det_ptr(void) { return g_sqr_dets; }
+uint32_t bloom_wasm_sqr_get_det_count(void)     { return g_sqr_det_count; }
+uint32_t bloom_wasm_sqr_get_last_crc16(void)    { return (uint32_t)g_sqr_enc_payload.crc16; }
+
+uint32_t bloom_wasm_sqr_encode(uint32_t tag_id, uint32_t phys_size_mm,
+                               uint32_t affordance_flags, uint32_t bbox_hx_mm,
+                               uint32_t bbox_hy_mm, uint32_t bbox_hz_mm,
+                               uint32_t env_kind, uint32_t policy_action) {
+    BloomSpatialQrPayload p;
+    memset(&p, 0, sizeof(p));
+    p.magic_ver        = BLOOM_SQR_MAGIC_VER;
+    p.env_policy       = bloom_sqr_pack_env_policy((uint8_t)(env_kind & 0x0Fu),
+                                                   (uint8_t)(policy_action & 0x0Fu));
+    p.tag_id           = (uint16_t)(tag_id & 0xFFFFu);
+    p.phys_size_mm     = (uint16_t)(phys_size_mm & 0xFFFFu);
+    p.affordance_flags = (uint16_t)(affordance_flags & 0xFFFFu);
+    p.bbox_half_mm[0]  = (uint16_t)(bbox_hx_mm & 0xFFFFu);
+    p.bbox_half_mm[1]  = (uint16_t)(bbox_hy_mm & 0xFFFFu);
+    p.bbox_half_mm[2]  = (uint16_t)(bbox_hz_mm & 0xFFFFu);
+    p.crc16            = bloom_sqr_crc16((const uint8_t *)&p, 14u);
+    if (!bloom_sqr_encode(&p, g_sqr_matrix)) {
+        return 0u;
+    }
+    g_sqr_enc_payload = p;
+    return 1u;
+}
+
+uint32_t bloom_wasm_sqr_render_rgba8(uint32_t module_px) {
+    uint32_t mpx = module_px;
+    if (mpx == 0u) mpx = 8u;
+    if (mpx > BLOOM_WASM_SQR_MAX_MOD_PX) mpx = BLOOM_WASM_SQR_MAX_MOD_PX;
+    bloom_sqr_render_rgba8(g_sqr_matrix, mpx, g_sqr_tag_rgba, 0u);
+    return BLOOM_SQR_RENDER_DIM * mpx;
+}
+
+uint32_t bloom_wasm_sqr_detect(uint32_t width, uint32_t height,
+                               float fx, float fy, float cx, float cy,
+                               uint32_t draw_overlay) {
+    g_sqr_det_count = 0u;
+    if (width == 0u || height == 0u) return 0u;
+    uint64_t bytes = (uint64_t)width * (uint64_t)height * 4ull;
+    if (bytes > (uint64_t)BLOOM_WASM_SQR_FRAME_CAP) return 0u;
+
+    memset(g_sqr_dets, 0, sizeof(g_sqr_dets));
+    BloomSpatialQrDetectOpts opts;
+    opts.fx = fx;
+    opts.fy = fy;
+    opts.cx = cx;
+    opts.cy = cy;
+    opts.max_detections = BLOOM_SQR_MAX_DETECTIONS;
+
+    uint32_t count = 0u;
+    if (!bloom_sqr_detect_and_decode(g_sqr_frame_buf, width, height, &opts,
+                                     g_sqr_dets, BLOOM_SQR_MAX_DETECTIONS, &count)) {
+        g_sqr_det_count = 0u;
+        return 0u;
+    }
+    if (count > BLOOM_SQR_MAX_DETECTIONS) {
+        count = BLOOM_SQR_MAX_DETECTIONS;
+    }
+    g_sqr_det_count = count;
+
+    if (draw_overlay != 0u) {
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (g_sqr_dets[i].found) {
+                bloom_sqr_draw_ar_overlay_rgba8(g_sqr_frame_buf, width, height,
+                                                &opts, &g_sqr_dets[i]);
+            }
+        }
+    }
+    return count;
+}
+
+uint32_t bloom_wasm_sqr_draw_overlay(uint32_t width, uint32_t height,
+                                     float fx, float fy, float cx, float cy,
+                                     uint32_t det_idx) {
+    if (width == 0u || height == 0u) return 0u;
+    uint64_t bytes = (uint64_t)width * (uint64_t)height * 4ull;
+    if (bytes > (uint64_t)BLOOM_WASM_SQR_FRAME_CAP) return 0u;
+
+    BloomSpatialQrDetectOpts opts;
+    opts.fx = fx;
+    opts.fy = fy;
+    opts.cx = cx;
+    opts.cy = cy;
+    opts.max_detections = BLOOM_SQR_MAX_DETECTIONS;
+
+    if (det_idx == 0xFFFFFFFFu) {
+        for (uint32_t i = 0u; i < g_sqr_det_count; ++i) {
+            if (g_sqr_dets[i].found) {
+                bloom_sqr_draw_ar_overlay_rgba8(g_sqr_frame_buf, width, height,
+                                                &opts, &g_sqr_dets[i]);
+            }
+        }
+        return g_sqr_det_count;
+    }
+    if (det_idx >= g_sqr_det_count || !g_sqr_dets[det_idx].found) return 0u;
+    bloom_sqr_draw_ar_overlay_rgba8(g_sqr_frame_buf, width, height,
+                                    &opts, &g_sqr_dets[det_idx]);
+    return 1u;
+}
+
+void bloom_wasm_sqr_tracker_reset(float pos_alpha, float rot_alpha, uint32_t max_coast_frames) {
+    bloom_sqr_tracker_init(&g_sqr_tracker, pos_alpha, rot_alpha, max_coast_frames);
+    g_sqr_tracker_inited = 1u;
+}
+
+uint32_t bloom_wasm_sqr_detect_tracked(uint32_t width, uint32_t height,
+                                       float fx, float fy, float cx, float cy,
+                                       uint32_t draw_overlay) {
+    g_sqr_det_count = 0u;
+    if (width == 0u || height == 0u) return 0u;
+    uint64_t bytes = (uint64_t)width * (uint64_t)height * 4ull;
+    if (bytes > (uint64_t)BLOOM_WASM_SQR_FRAME_CAP) return 0u;
+    if (g_sqr_tracker_inited == 0u) {
+        bloom_sqr_tracker_init(&g_sqr_tracker, 0.45f, 0.40f, 8u);
+        g_sqr_tracker_inited = 1u;
+    }
+
+    BloomSpatialQrDetection raw_dets[BLOOM_SQR_MAX_DETECTIONS];
+    memset(raw_dets, 0, sizeof(raw_dets));
+    memset(g_sqr_dets, 0, sizeof(g_sqr_dets));
+
+    BloomSpatialQrDetectOpts opts;
+    opts.fx = fx;
+    opts.fy = fy;
+    opts.cx = cx;
+    opts.cy = cy;
+    opts.max_detections = BLOOM_SQR_MAX_DETECTIONS;
+
+    uint32_t raw_cnt = 0u;
+    bloom_sqr_detect_and_decode(g_sqr_frame_buf, width, height, &opts,
+                                raw_dets, BLOOM_SQR_MAX_DETECTIONS, &raw_cnt);
+    uint32_t trk_cnt = bloom_sqr_tracker_update(&g_sqr_tracker, raw_dets, raw_cnt,
+                                                g_sqr_dets, BLOOM_SQR_MAX_DETECTIONS);
+    if (trk_cnt > BLOOM_SQR_MAX_DETECTIONS) trk_cnt = BLOOM_SQR_MAX_DETECTIONS;
+    g_sqr_det_count = trk_cnt;
+
+    if (draw_overlay != 0u) {
+        for (uint32_t i = 0u; i < trk_cnt; ++i) {
+            if (g_sqr_dets[i].found) {
+                bloom_sqr_draw_ar_overlay_rgba8(g_sqr_frame_buf, width, height,
+                                                &opts, &g_sqr_dets[i]);
+            }
+        }
+    }
+    return trk_cnt;
+}
+
+uint32_t bloom_wasm_sqr_is_rigidity_tamper(void) {
+    return g_sqr_tracker.rigidity_tamper ? 1u : 0u;
+}
+
+float bloom_wasm_sqr_calibrate_focal(uint32_t det_idx, float known_dist_m) {
+    if (det_idx >= g_sqr_det_count || !g_sqr_dets[det_idx].found) return 0.0f;
+    return bloom_sqr_calibrate_focal(&g_sqr_dets[det_idx], known_dist_m);
+}
+
+void bloom_wasm_surv_init(float fps, float loiter_sec) {
+    BloomSurvConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fps = (fps > 1.0f) ? fps : 30.0f;
+    cfg.bg_alpha = 0.04f;
+    cfg.fg_thresh = 24.0f;
+    cfg.loiter_sec = (loiter_sec > 0.2f) ? loiter_sec : 2.0f;
+    cfg.abandon_sec = 3.5f;
+    cfg.speed_hazard_thresh = 0.45f;
+    cfg.max_coast_frames = 8u;
+    cfg.min_blob_pixels = 10u;
+    cfg.num_zones = 1u;
+    cfg.zones[0].x0 = 0.20f;
+    cfg.zones[0].y0 = 0.25f;
+    cfg.zones[0].x1 = 0.80f;
+    cfg.zones[0].y1 = 0.85f;
+    cfg.num_tripwires = 1u;
+    cfg.tripwires[0].x0 = 0.50f;
+    cfg.tripwires[0].y0 = 0.08f;
+    cfg.tripwires[0].x1 = 0.50f;
+    cfg.tripwires[0].y1 = 0.92f;
+    bloom_surv_init(&g_surv_state, &cfg);
+    memset(g_surv_stats, 0, sizeof(g_surv_stats));
+    g_surv_inited = 1u;
+}
+
+uint32_t bloom_wasm_surv_step(uint32_t width, uint32_t height, uint32_t draw_hud) {
+    if (width == 0u || height == 0u) return 0u;
+    uint64_t bytes = (uint64_t)width * (uint64_t)height * 4ull;
+    if (bytes > (uint64_t)BLOOM_WASM_SQR_FRAME_CAP) return 0u;
+    if (g_surv_inited == 0u) {
+        bloom_wasm_surv_init(30.0f, 2.0f);
+    }
+    uint32_t active = bloom_surv_step_rgba8(&g_surv_state, g_sqr_frame_buf, width, height);
+    if (draw_hud != 0u) {
+        bloom_surv_draw_hud_rgba8(&g_surv_state, g_sqr_frame_buf, width, height);
+    }
+    g_surv_stats[0] = g_surv_state.frame_idx;
+    g_surv_stats[1] = g_surv_state.active_tracks;
+    g_surv_stats[2] = g_surv_state.total_in;
+    g_surv_stats[3] = g_surv_state.total_out;
+    g_surv_stats[4] = g_surv_state.total_alerts;
+    g_surv_stats[5] = g_surv_state.global_alert_mask;
+    g_surv_stats[6] = (g_surv_state.next_track_id > 0u) ? (g_surv_state.next_track_id - 1u) : 0u;
+    g_surv_stats[7] = 0u;
+    return active;
+}
+
+uint32_t *bloom_wasm_surv_get_stats_ptr(void) {
+    return g_surv_stats;
 }

@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BLOOM Spatial-QR (SQR1) — 6-DoF AR Studio</title>
+  <style>
+    :root {
+      --bg: #080c15;
+      --panel: #0f1625;
+      --panel-2: #131c2e;
+      --border: rgba(56, 208, 255, 0.22);
+      --accent: #38d0ff;
+      --emerald: #2ee59d;
+      --warn: #fbbf24;
+      --err: #f43f5e;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 20% 0%, #101b33 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: var(--sans);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      background: rgba(15, 22, 37, 0.88);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    .badges, .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: #bae6fd;
+    }
+    .badge[data-kind="ok"] { border-color: rgba(46, 229, 157, 0.45); color: var(--emerald); }
+    .badge[data-kind="warn"] { border-color: rgba(251, 191, 36, 0.45); color: var(--warn); }
+    .badge[data-kind="err"] { border-color: rgba(244, 63, 94, 0.55); color: var(--err); }
+
+    button, select, input[type="text"], input[type="number"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+    button:hover { border-color: var(--accent); background: #192640; }
+    button:active { transform: translateY(1px); }
+    button.active, button.primary {
+      background: rgba(56, 208, 255, 0.16);
+      border-color: var(--accent);
+      color: #e0f2fe;
+    }
+    .chk-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(350px, 1fr);
+      gap: 16px;
+      padding: 16px 20px;
+      max-width: 1580px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    @media (max-width: 1080px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #7dd3fc;
+    }
+
+    .stage-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 800 / 520;
+      background: #060911;
+      border: 1px solid rgba(56, 208, 255, 0.28);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .stage-wrap canvas, .stage-wrap #hud-layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #wgpu-canvas, #ar-canvas { pointer-events: none; }
+    #hud-layer { pointer-events: none; overflow: hidden; }
+
+    .ar-anchor-hud {
+      position: absolute;
+      left: 0;
+      top: 0;
+      pointer-events: auto;
+      background: rgba(11, 17, 30, 0.88);
+      border: 1px solid rgba(56, 208, 255, 0.6);
+      border-radius: 9px;
+      padding: 6px 8px;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+      min-width: 150px;
+      transition: border-color 0.15s;
+    }
+    .ar-anchor-hud.energized {
+      border-color: var(--emerald);
+      box-shadow: 0 0 18px rgba(46, 229, 157, 0.35);
+    }
+    .hud-title {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: #bae6fd;
+      margin-bottom: 5px;
+      white-space: nowrap;
+    }
+    .hud-btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .hud-btn {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 3px 7px;
+      border-radius: 5px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: #cbd5e1;
+    }
+    .hud-btn.on {
+      background: rgba(46, 229, 157, 0.2);
+      border-color: var(--emerald);
+      color: #a7f3d0;
+    }
+
+    .sliders-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px 14px;
+    }
+    .slider-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .slider-item .lbl {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .slider-item input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+    .tel-empty {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      padding: 8px 0;
+    }
+    .tel-card {
+      background: var(--panel-2);
+      border: 1px solid rgba(56, 208, 255, 0.18);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+    .tel-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #7dd3fc;
+    }
+    .pill {
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(46, 229, 157, 0.14);
+      border: 1px solid rgba(46, 229, 157, 0.4);
+      color: var(--emerald);
+    }
+    .tel-grid {
+      display: grid;
+      grid-template-columns: 95px 1fr;
+      gap: 3px 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .tel-grid span:nth-child(odd) { color: var(--muted); }
+
+    .action-log {
+      font-family: var(--mono);
+      font-size: 11px;
+      max-height: 115px;
+      overflow-y: auto;
+      background: #080c14;
+      border: 1px solid rgba(148, 163, 184, 0.15);
+      border-radius: 7px;
+      padding: 7px 9px;
+      color: #a5f3fc;
+    }
+    .log-entry { padding: 2px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.08); }
+
+    .gen-layout {
+      display: grid;
+      grid-template-columns: 1fr 156px;
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 560px) {
+      .gen-layout { grid-template-columns: 1fr; }
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .field.full { grid-column: 1 / -1; }
+    .bbox-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .aff-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 2px;
+    }
+    .aff-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 3px 6px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .preview-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+    }
+    #gen-preview {
+      width: 136px;
+      height: 136px;
+      image-rendering: pixelated;
+      border-radius: 4px;
+      background: #fff;
+    }
+    #gen-meta {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+      text-align: center;
+      word-break: break-word;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .hint { font-size: 12px; color: var(--muted); margin: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>BLOOM Spatial-QR (SQR1) • 6-DoF AR Studio</h1>
+    </div>
+    <div class="badges">
+      <span id="status-badge" class="badge">Booting...</span>
+      <span id="backend-badge" class="badge">WASM</span>
+      <span id="fps-readout" class="badge">-- FPS</span>
+    </div>
+    <div class="toolbar">
+      <button id="mode-cam" type="button">Mode A: Live Camera</button>
+      <button id="mode-sim" type="button" class="active">Mode B: 3D Synthetic</button>
+      <select id="overlay-mode" title="AR Overlay Renderer">
+        <option value="auto">Overlay: Auto (WebGPU/2D)</option>
+        <option value="canvas2d">Overlay: Canvas2D</option>
+      </select>
+      <label class="chk-inline">
+        <input id="wasm-overlay-chk" type="checkbox" />
+        WASM RGBA8 Overlay
+      </label>
+      <label class="chk-inline">
+        <input id="surv-hud-chk" type="checkbox" checked />
+        Surveillance HUD
+      </label>
+      <button id="calib-focal-btn" type="button" title="1-Click focal calibration using detected tag @ 0.50m">Calibrate f (0.5m)</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col">
+      <div class="panel">
+        <div class="stage-wrap">
+          <video id="webcam-video" playsinline muted hidden></video>
+          <canvas id="video-canvas"></canvas>
+          <canvas id="wgpu-canvas"></canvas>
+          <canvas id="ar-canvas"></canvas>
+          <div id="hud-layer"></div>
+        </div>
+      </div>
+
+      <div id="sim-controls" class="panel">
+        <div class="panel-head">
+          <h2>Mode B — 3D Synthetic Camera &amp; RS(24,16) Stress Rig</h2>
+          <div class="toolbar">
+            <label class="chk-inline">
+              <input id="sim-auto-orbit" type="checkbox" checked />
+              Auto-Orbit
+            </label>
+            <button id="sim-reset" type="button">Reset Pose</button>
+          </div>
+        </div>
+        <div class="sliders-grid">
+          <label class="slider-item">
+            <span class="lbl"><span>Pitch</span><span id="sim-pitch-val">-18°</span></span>
+            <input id="sim-pitch" type="range" min="-55" max="55" step="1" value="-18" />
+          </label>
+          <label class="slider-item">
+            <span class="lbl"><span>Yaw</span><span id="sim-yaw-val">22°</span></span>
+            <input id="sim-yaw" type="range" min="-55" max="55" step="1" value="22" />
+          </label>
+          <label class="slider-item">
+            <span class="lbl"><span>Roll</span><span id="sim-roll-val">8°</span></span>
+            <input id="sim-roll" type="range" min="-180" max="180" step="1" value="8" />
+          </label>
+          <label class="slider-item">
+            <span class="lbl"><span>Pos X</span><span id="sim-x-val">0.00m</span></span>
+            <input id="sim-x" type="range" min="-0.28" max="0.28" step="0.01" value="0.00" />
+          </label>
+          <label class="slider-item">
+            <span class="lbl"><span>Pos Y</span><span id="sim-y-val">0.00m</span></span>
+            <input id="sim-y" type="range" min="-0.22" max="0.22" step="0.01" value="0.00" />
+          </label>
+          <label class="slider-item">
+            <span class="lbl"><span>Depth Z</span><span id="sim-z-val">0.52m</span></span>
+            <input id="sim-z" type="range" min="0.32" max="1.35" step="0.01" value="0.52" />
+          </label>
+          <label class="slider-item">
+            <span class="lbl"><span>Sensor Noise</span><span id="sim-noise-val">0%</span></span>
+            <input id="sim-noise" type="range" min="0" max="12" step="1" value="0" />
+          </label>
+        </div>
+      </div>
+
+      <div id="cam-controls" class="panel" hidden>
+        <div class="panel-head">
+          <h2>Mode A — Live Camera Pass-Through</h2>
+        </div>
+        <p class="hint">
+          Hold a printed or on-screen SQR1 tag (generated in Panel C) in front of your camera.
+          Frames stream directly into <code>bloom_core.wasm</code> for real-time RS(24,16) decode + 6-DoF pose recovery.
+        </p>
+      </div>
+    </section>
+
+    <aside class="col">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Live 6-DoF Telemetry &amp; Affordance Log</h2>
+          <button id="clear-log" type="button">Clear Log</button>
+        </div>
+        <div id="telemetry-box"></div>
+        <div id="action-log" class="action-log"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Panel C — Printable Spatial-QR Tag Generator</h2>
+        </div>
+        <div class="gen-layout">
+          <div class="form-grid">
+            <label class="field">
+              <span>tag_id (u16)</span>
+              <input id="gen-id" type="number" min="0" max="65535" value="42" />
+            </label>
+            <label class="field">
+              <span>phys_size_mm</span>
+              <input id="gen-size-mm" type="number" min="20" max="2000" value="120" />
+            </label>
+            <label class="field">
+              <span>env_kind</span>
+              <select id="gen-env"></select>
+            </label>
+            <label class="field">
+              <span>policy_action</span>
+              <select id="gen-policy"></select>
+            </label>
+            <label class="field">
+              <span>affordance_flags</span>
+              <input id="gen-aff-hex" type="text" value="0x0005" />
+            </label>
+            <label class="field">
+              <span>module_px (PNG)</span>
+              <select id="gen-mod-px">
+                <option value="8">8 px (144×144)</option>
+                <option value="12" selected>12 px (216×216)</option>
+                <option value="16">16 px (288×288)</option>
+                <option value="24">24 px (432×432)</option>
+              </select>
+            </label>
+            <div class="field full">
+              <span>bbox_half_mm (hx, hy, hz)</span>
+              <div class="bbox-row">
+                <input id="gen-bx" type="number" min="10" max="5000" value="65" title="hx mm" />
+                <input id="gen-by" type="number" min="10" max="5000" value="65" title="hy mm" />
+                <input id="gen-bz" type="number" min="10" max="5000" value="80" title="hz mm" />
+              </div>
+            </div>
+            <div class="field full">
+              <span>Affordance Bitmask</span>
+              <div id="gen-aff-checks" class="aff-checks"></div>
+            </div>
+          </div>
+
+          <div class="preview-box">
+            <canvas id="gen-preview"></canvas>
+            <div id="gen-meta">SQR1</div>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="gen-dl-png" type="button" class="primary">Download PNG</button>
+          <button id="gen-dl-svg" type="button" class="primary">Download SVG</button>
+          <button id="gen-apply-sim" type="button">Sync to Synthetic Cam</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="./spatial_qr_ar.mjs"></script>
+</body>
+</html>

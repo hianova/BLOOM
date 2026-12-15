@@ -9,13 +9,13 @@ AUDITOR ?= $(shell command -v auditor || echo $(HOME)/.local/bin/auditor)
 CFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -Iinclude
 OBJCFLAGS = -std=c17 -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude
 CXXFLAGS = -std=c++17 -ObjC++ -O3 -Wall -Wextra -Werror -fobjc-arc -Iinclude
-FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework CoreText -framework CoreGraphics -framework Foundation -framework IOSurface -framework AudioToolbox
+FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework CoreText -framework CoreGraphics -framework Foundation -framework IOSurface -framework AudioToolbox -framework AVFoundation -framework CoreMedia -framework CoreVideo
 
 BUILD_DIR = build
 LEAN_DIR = $(BUILD_DIR)/lean
 LEAN_MOD = $(LEAN_DIR)/BloomInvariants.olean
-CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o $(BUILD_DIR)/bloom_analyze.o
-MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o $(BUILD_DIR)/bloom_script_mac.o
+CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o $(BUILD_DIR)/bloom_analyze.o $(BUILD_DIR)/bloom_spatial_qr.o $(BUILD_DIR)/bloom_surveil.o
+MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o $(BUILD_DIR)/bloom_script_mac.o $(BUILD_DIR)/bloom_ar_mac.o
 EMBED_HDR = $(BUILD_DIR)/bloom_embedded_shaders.h
 LIB_BLOOM = $(BUILD_DIR)/libbloom.a
 
@@ -30,18 +30,20 @@ BIN_STAGE12_TEST = $(BUILD_DIR)/test_bloom_stage12
 BIN_DEMO = $(BUILD_DIR)/bloom_studio_demo
 BIN_DEEP_SEA = $(BUILD_DIR)/bloom_deep_sea_demo
 BIN_CLI = $(BUILD_DIR)/bloom
+BIN_SQR_TEST = $(BUILD_DIR)/test_spatial_qr
+BIN_SURV_TEST = $(BUILD_DIR)/test_surveil
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 BIN_A2UI_SWAP = $(BUILD_DIR)/a2ui_bloom_swap
 WASM_CORE = $(BUILD_DIR)/bloom_core.wasm
-WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/bloom_scene.c src/bloom_camera.c src/bloom_mesh_builder.c src/bloom_ui_kit.c src/bloom_gesture.c
+WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/bloom_scene.c src/bloom_camera.c src/bloom_mesh_builder.c src/bloom_ui_kit.c src/bloom_gesture.c src/bloom_spatial_qr.c src/bloom_surveil.c
 WASM_INCS = -DBLOOM_WASM_FREESTANDING -Iweb/wasm_sysroot -Iinclude
 WASM_FLAGS = --target=wasm32 -O3 -std=c17 -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror $(WASM_INCS) -Wl,--no-entry -Wl,--export-all -Wl,-z,stack-size=65536
 
-.PHONY: all lib cli wasm gate-wgpu test test-core gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
+.PHONY: all lib cli wasm gate-wgpu test test-core test-sqr test-surveil gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
+all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_SQR_TEST) $(BIN_SURV_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
@@ -115,6 +117,14 @@ $(BUILD_DIR)/bloom_analyze.o: src/bloom_analyze.c include/bloom_analyze.h Makefi
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/bloom_spatial_qr.o: src/bloom_spatial_qr.c include/bloom_spatial_qr.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bloom_surveil.o: src/bloom_surveil.c include/bloom_surveil.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/bloom_atlas_mac.o: src/bloom_atlas_mac.m include/bloom_atlas.h include/bloom_scene.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) -c $< -o $@
@@ -135,9 +145,21 @@ $(BUILD_DIR)/bloom_script_mac.o: src/bloom_script_mac.mm include/bloom_script.h 
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/bloom_ar_mac.o: src/bloom_ar_mac.mm include/bloom.h include/bloom_spatial_qr.h include/bloom_host.h include/bloom_gpu.h include/bloom_scene.h include/bloom_ui_kit.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(BIN_CORE_TEST): tests/test_bloom_core.c $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_bloom_core.c $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o -lm -o $@
+
+$(BIN_SQR_TEST): tests/test_spatial_qr.c $(BUILD_DIR)/bloom_spatial_qr.o include/bloom_spatial_qr.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_spatial_qr.c $(BUILD_DIR)/bloom_spatial_qr.o -lm -o $@
+
+$(BIN_SURV_TEST): tests/test_surveil.c $(BUILD_DIR)/bloom_surveil.o include/bloom_surveil.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_surveil.c $(BUILD_DIR)/bloom_surveil.o -lm -o $@
 
 $(BIN_METAL_TEST): tests/test_bloom_metal.mm $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o Makefile
 	@mkdir -p $(BUILD_DIR)
@@ -192,6 +214,12 @@ test-core: $(BIN_CORE_TEST)
 	@echo "=== Gate 2b: Shader Line Budget <= 400 per file ==="
 	@for f in shaders/*.metal; do n=$$(wc -l < "$$f" | tr -d ' '); echo "  $$f: $$n lines"; test $$n -le 400; done
 
+test-sqr: $(BIN_SQR_TEST)
+	$(BIN_SQR_TEST)
+
+test-surveil: $(BIN_SURV_TEST)
+	$(BIN_SURV_TEST)
+
 test: all
 	@mkdir -p $(BUILD_DIR)
 	python3 tools/bloom_import.py emit-sample-glb $(BUILD_DIR)/sample_mesh.glb
@@ -200,6 +228,8 @@ test: all
 	python3 tools/bloom_import.py inspect $(BUILD_DIR)/imported_sample.bobc
 	python3 tools/bloom_import.py inspect $(BUILD_DIR)/imported_sample_pbr.blmw
 	$(BIN_CORE_TEST) --imported-bobc $(BUILD_DIR)/imported_sample.bobc --imported-blmw $(BUILD_DIR)/imported_sample_pbr.blmw
+	$(BIN_SQR_TEST)
+	$(BIN_SURV_TEST)
 	$(BIN_METAL_TEST)
 	$(BIN_SDK_TEST)
 	python3 tools/bloom_import.py emit-multi-glb $(BUILD_DIR)/multi_sample.glb
