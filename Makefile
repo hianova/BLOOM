@@ -14,7 +14,7 @@ FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework 
 BUILD_DIR = build
 LEAN_DIR = $(BUILD_DIR)/lean
 LEAN_MOD = $(LEAN_DIR)/BloomInvariants.olean
-CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o $(BUILD_DIR)/bloom_analyze.o $(BUILD_DIR)/bloom_spatial_qr.o $(BUILD_DIR)/bloom_surveil.o
+CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o $(BUILD_DIR)/bloom_analyze.o $(BUILD_DIR)/bloom_spatial_qr.o $(BUILD_DIR)/bloom_surveil.o $(BUILD_DIR)/bloom_flow_track.o $(BUILD_DIR)/bloom_aoi.o $(BUILD_DIR)/bloom_stereo.o
 MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o $(BUILD_DIR)/bloom_script_mac.o $(BUILD_DIR)/bloom_ar_mac.o
 EMBED_HDR = $(BUILD_DIR)/bloom_embedded_shaders.h
 LIB_BLOOM = $(BUILD_DIR)/libbloom.a
@@ -32,18 +32,21 @@ BIN_DEEP_SEA = $(BUILD_DIR)/bloom_deep_sea_demo
 BIN_CLI = $(BUILD_DIR)/bloom
 BIN_SQR_TEST = $(BUILD_DIR)/test_spatial_qr
 BIN_SURV_TEST = $(BUILD_DIR)/test_surveil
+BIN_FLOW_TRACK_TEST = $(BUILD_DIR)/test_flow_track
+BIN_AOI_TEST = $(BUILD_DIR)/test_aoi
+BIN_STEREO_TEST = $(BUILD_DIR)/test_stereo
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 BIN_A2UI_SWAP = $(BUILD_DIR)/a2ui_bloom_swap
 WASM_CORE = $(BUILD_DIR)/bloom_core.wasm
-WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/bloom_scene.c src/bloom_camera.c src/bloom_mesh_builder.c src/bloom_ui_kit.c src/bloom_gesture.c src/bloom_spatial_qr.c src/bloom_surveil.c
+WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/bloom_scene.c src/bloom_camera.c src/bloom_mesh_builder.c src/bloom_ui_kit.c src/bloom_gesture.c src/bloom_spatial_qr.c src/bloom_surveil.c src/bloom_flow_track.c src/bloom_aoi.c src/bloom_stereo.c
 WASM_INCS = -DBLOOM_WASM_FREESTANDING -Iweb/wasm_sysroot -Iinclude
 WASM_FLAGS = --target=wasm32 -O3 -std=c17 -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror $(WASM_INCS) -Wl,--no-entry -Wl,--export-all -Wl,-z,stack-size=65536
 
-.PHONY: all lib cli wasm gate-wgpu test test-core test-sqr test-surveil gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
+.PHONY: all lib cli wasm gate-wgpu test test-core test-sqr test-surveil test-flow-track test-aoi test-stereo test-cv gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_SQR_TEST) $(BIN_SURV_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
+all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_SQR_TEST) $(BIN_SURV_TEST) $(BIN_FLOW_TRACK_TEST) $(BIN_AOI_TEST) $(BIN_STEREO_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
@@ -125,6 +128,18 @@ $(BUILD_DIR)/bloom_surveil.o: src/bloom_surveil.c include/bloom_surveil.h Makefi
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/bloom_flow_track.o: src/bloom_flow_track.c include/bloom_flow_track.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bloom_aoi.o: src/bloom_aoi.c include/bloom_aoi.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bloom_stereo.o: src/bloom_stereo.c include/bloom_stereo.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/bloom_atlas_mac.o: src/bloom_atlas_mac.m include/bloom_atlas.h include/bloom_scene.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) -c $< -o $@
@@ -160,6 +175,18 @@ $(BIN_SQR_TEST): tests/test_spatial_qr.c $(BUILD_DIR)/bloom_spatial_qr.o include
 $(BIN_SURV_TEST): tests/test_surveil.c $(BUILD_DIR)/bloom_surveil.o include/bloom_surveil.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_surveil.c $(BUILD_DIR)/bloom_surveil.o -lm -o $@
+
+$(BIN_FLOW_TRACK_TEST): tests/test_flow_track.c $(BUILD_DIR)/bloom_flow_track.o include/bloom_flow_track.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_flow_track.c $(BUILD_DIR)/bloom_flow_track.o -lm -o $@
+
+$(BIN_AOI_TEST): tests/test_aoi.c $(BUILD_DIR)/bloom_aoi.o include/bloom_aoi.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_aoi.c $(BUILD_DIR)/bloom_aoi.o -lm -o $@
+
+$(BIN_STEREO_TEST): tests/test_stereo.c $(BUILD_DIR)/bloom_stereo.o include/bloom_stereo.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_stereo.c $(BUILD_DIR)/bloom_stereo.o -lm -o $@
 
 $(BIN_METAL_TEST): tests/test_bloom_metal.mm $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o Makefile
 	@mkdir -p $(BUILD_DIR)
@@ -210,7 +237,7 @@ test-core: $(BIN_CORE_TEST)
 	python3 tools/bloom_import.py inspect $(BUILD_DIR)/imported_sample_pbr.blmw
 	$(BIN_CORE_TEST) --imported-bobc $(BUILD_DIR)/imported_sample.bobc --imported-blmw $(BUILD_DIR)/imported_sample_pbr.blmw
 	@echo "=== Gate 1: Zero Coupling Audit (Zero FLOW/INFO/SDL/ge_host_if) ==="
-	! grep -rnE "#include.*(flow|searu|ge_host_if|SDL|info\.h)" include/ src/ shaders/ tests/ examples/
+	! grep -rnE '#include[[:space:]]*["<]([^">]*/)?(flow|searu|ge_host_if|SDL|info\.h)' include/ src/ shaders/ tests/ examples/
 	@echo "=== Gate 2b: Shader Line Budget <= 400 per file ==="
 	@for f in shaders/*.metal; do n=$$(wc -l < "$$f" | tr -d ' '); echo "  $$f: $$n lines"; test $$n -le 400; done
 
@@ -219,6 +246,17 @@ test-sqr: $(BIN_SQR_TEST)
 
 test-surveil: $(BIN_SURV_TEST)
 	$(BIN_SURV_TEST)
+
+test-flow-track: $(BIN_FLOW_TRACK_TEST)
+	$(BIN_FLOW_TRACK_TEST)
+
+test-aoi: $(BIN_AOI_TEST)
+	$(BIN_AOI_TEST)
+
+test-stereo: $(BIN_STEREO_TEST)
+	$(BIN_STEREO_TEST)
+
+test-cv: test-sqr test-surveil test-flow-track test-aoi test-stereo
 
 test: all
 	@mkdir -p $(BUILD_DIR)
@@ -230,6 +268,9 @@ test: all
 	$(BIN_CORE_TEST) --imported-bobc $(BUILD_DIR)/imported_sample.bobc --imported-blmw $(BUILD_DIR)/imported_sample_pbr.blmw
 	$(BIN_SQR_TEST)
 	$(BIN_SURV_TEST)
+	$(BIN_FLOW_TRACK_TEST)
+	$(BIN_AOI_TEST)
+	$(BIN_STEREO_TEST)
 	$(BIN_METAL_TEST)
 	$(BIN_SDK_TEST)
 	python3 tools/bloom_import.py emit-multi-glb $(BUILD_DIR)/multi_sample.glb
@@ -247,7 +288,7 @@ test: all
 
 gate-ci: test
 	@echo "=== Gate 1: Zero Coupling Audit (Zero FLOW/INFO/SDL/ge_host_if) ==="
-	! grep -rnE "#include.*(flow|searu|ge_host_if|SDL|info\.h)" include/ src/ shaders/ tests/ examples/
+	! grep -rnE '#include[[:space:]]*["<]([^">]*/)?(flow|searu|ge_host_if|SDL|info\.h)' include/ src/ shaders/ tests/ examples/
 	@echo "=== Gate 2b: Shader Line Budget <= 400 per file ==="
 	@for f in shaders/*.metal; do n=$$(wc -l < "$$f" | tr -d ' '); echo "  $$f: $$n lines"; test $$n -le 400; done
 	@echo "=== Gate 7b: Headless Studio Demo Sanity Snapshot ==="

@@ -21,6 +21,9 @@
 #include "bloom_script.h"
 #include "bloom_spatial_qr.h"
 #include "bloom_surveil.h"
+#include "bloom_flow_track.h"
+#include "bloom_aoi.h"
+#include "bloom_stereo.h"
 
 #ifdef __cplusplus
 extern "C" {
