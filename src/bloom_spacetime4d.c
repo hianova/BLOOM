@@ -29,6 +29,37 @@ static inline void st4_blend_px(uint8_t *rgba, uint32_t w, uint32_t h,
     rgba[idx + 3u] = 255u;
 }
 
+static inline void st4_add_px(uint8_t *rgba, uint32_t w, uint32_t h,
+                              int32_t x, int32_t y,
+                              float r, float g, float b, float gain) {
+    if (x < 0 || y < 0 || (uint32_t)x >= w || (uint32_t)y >= h) return;
+    if (gain <= 0.0f) return;
+    size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 4u;
+    rgba[idx + 0u] = st4_u8((float)rgba[idx + 0u] + r * gain);
+    rgba[idx + 1u] = st4_u8((float)rgba[idx + 1u] + g * gain);
+    rgba[idx + 2u] = st4_u8((float)rgba[idx + 2u] + b * gain);
+    rgba[idx + 3u] = 255u;
+}
+
+static void st4_draw_add_line(uint8_t *rgba, uint32_t w, uint32_t h,
+                              float x0, float y0, float x1, float y1,
+                              float r, float g, float b, float gain) {
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    int32_t steps = (int32_t)ceilf(len * 1.15f);
+    if (steps < 1) steps = 1;
+    if (steps > 2048) steps = 2048;
+    for (int32_t s = 0; s <= steps; ++s) {
+        float u = (float)s / (float)steps;
+        int32_t px = (int32_t)(x0 + dx * u + 0.5f);
+        int32_t py = (int32_t)(y0 + dy * u + 0.5f);
+        st4_add_px(rgba, w, h, px, py, r, g, b, gain);
+        st4_add_px(rgba, w, h, px + 1, py, r, g, b, gain * 0.35f);
+        st4_add_px(rgba, w, h, px, py + 1, r, g, b, gain * 0.35f);
+    }
+}
+
 static void st4_draw_disc(uint8_t *rgba, uint32_t w, uint32_t h,
                           float cx, float cy, float rad,
                           uint8_t r, uint8_t g, uint8_t b, float alpha) {
@@ -121,6 +152,91 @@ uint32_t bloom_st4_push_surv_frame(BloomSt4Volume *vol, const BloomSurvState *su
         added++;
     }
     return added;
+}
+
+uint32_t bloom_st4_push_klt_frame(BloomSt4Volume *vol, const BloomKltState *klt,
+                                  const uint8_t *rgba, uint32_t width, uint32_t height,
+                                  float t_norm) {
+    if (!vol || !klt || width == 0u || height == 0u ||
+        width > 8192u || height > 8192u) {
+        return 0u;
+    }
+    float tn = st4_clampf(t_norm, 0.0f, 1.0f);
+    float inv_w = 1.0f / (float)width;
+    float inv_h = 1.0f / (float)height;
+    uint32_t added = 0u;
+
+    for (uint32_t i = 0u; i < klt->num_corners && i < BLOOM_KLT_MAX_CORNERS; ++i) {
+        const BloomKltCorner *c = &klt->corners[i];
+        if (c->status != BLOOM_KLT_STATUS_TRACKED && c->status != BLOOM_KLT_STATUS_NEW) {
+            continue;
+        }
+        if (vol->num_fibers >= BLOOM_ST4_MAX_FIBERS) break;
+        BloomSt4FiberNode *fn = &vol->fibers[vol->num_fibers++];
+        fn->x = st4_clampf(c->x * inv_w, 0.0f, 1.0f);
+        fn->y = st4_clampf(c->y * inv_h, 0.0f, 1.0f);
+        fn->t = tn;
+        float sp = sqrtf(c->dx * c->dx + c->dy * c->dy) * inv_w;
+        fn->speed = st4_clampf(sp, 0.0f, 1.0f);
+        fn->fiber_id = c->id;
+        if (rgba) {
+            int32_t ix = (int32_t)(c->x + 0.5f);
+            int32_t iy = (int32_t)(c->y + 0.5f);
+            if (ix < 0) ix = 0;
+            if (iy < 0) iy = 0;
+            uint32_t ux = (uint32_t)ix;
+            uint32_t uy = (uint32_t)iy;
+            if (ux >= width) ux = width - 1u;
+            if (uy >= height) uy = height - 1u;
+            const uint8_t *p = rgba + ((size_t)uy * (size_t)width * 4u) + ((size_t)ux * 4u);
+            uint32_t yv = (77u * (uint32_t)p[0] + 150u * (uint32_t)p[1] + 29u * (uint32_t)p[2]) >> 8u;
+            fn->luma = (uint8_t)(yv > 255u ? 255u : yv);
+        } else {
+            fn->luma = 180u;
+        }
+        added++;
+    }
+    return added;
+}
+
+static inline uint32_t st4_px_luma(const uint8_t *row, uint32_t x) {
+    const uint8_t *p = row + ((size_t)x * 4u);
+    return (77u * (uint32_t)p[0] + 150u * (uint32_t)p[1] + 29u * (uint32_t)p[2]) >> 8u;
+}
+
+bool bloom_st4_push_foliation_slice(BloomSt4Volume *vol, const uint8_t *rgba,
+                                    uint32_t width, uint32_t height, float t_norm) {
+    if (!vol || !rgba || width == 0u || height == 0u ||
+        width > 8192u || height > 8192u) {
+        return false;
+    }
+    if (vol->num_slices >= BLOOM_ST4_MAX_SLICES) return false;
+    BloomSt4FoliationSlice *sl = &vol->slices[vol->num_slices++];
+    sl->t = st4_clampf(t_norm, 0.0f, 1.0f);
+
+    const uint32_t dim = BLOOM_ST4_SLICE_DIM;
+    for (uint32_t gy = 0u; gy < dim; ++gy) {
+        uint32_t sy = (gy * height) / dim;
+        if (sy >= height) sy = height - 1u;
+        uint32_t sy_u = (sy > 0u) ? (sy - 1u) : 0u;
+        uint32_t sy_d = (sy + 1u < height) ? (sy + 1u) : (height - 1u);
+        const uint8_t *row_c = rgba + ((size_t)sy * (size_t)width * 4u);
+        const uint8_t *row_u = rgba + ((size_t)sy_u * (size_t)width * 4u);
+        const uint8_t *row_d = rgba + ((size_t)sy_d * (size_t)width * 4u);
+        for (uint32_t gx = 0u; gx < dim; ++gx) {
+            uint32_t sx = (gx * width) / dim;
+            if (sx >= width) sx = width - 1u;
+            uint32_t sx_l = (sx > 0u) ? (sx - 1u) : 0u;
+            uint32_t sx_r = (sx + 1u < width) ? (sx + 1u) : (width - 1u);
+            int32_t gx_v = (int32_t)st4_px_luma(row_c, sx_r) - (int32_t)st4_px_luma(row_c, sx_l);
+            int32_t gy_v = (int32_t)st4_px_luma(row_d, sx) - (int32_t)st4_px_luma(row_u, sx);
+            int32_t mag = (gx_v < 0 ? -gx_v : gx_v) + (gy_v < 0 ? -gy_v : gy_v);
+            uint32_t val = (uint32_t)mag;
+            if (val > 255u) val = 255u;
+            sl->edge[gy * dim + gx] = (uint8_t)val;
+        }
+    }
+    return true;
 }
 
 void bloom_st4_make_oblique_slice(float tilt_x, float tilt_y, float t_center,
@@ -321,12 +437,12 @@ bool bloom_st4_render_rgba8(const BloomSt4Volume *vol,
         return false;
     }
 
-    /* 1. Deep aerospace slate-navy gradient backdrop */
+    /* 1. Deep Interstellar obsidian-indigo gradient backdrop */
     for (uint32_t y = 0u; y < height; ++y) {
         float fy = (float)y / (float)height;
-        uint8_t bg_r = st4_u8(10.0f + 8.0f * (1.0f - fy));
-        uint8_t bg_g = st4_u8(15.0f + 14.0f * (1.0f - fy));
-        uint8_t bg_b = st4_u8(26.0f + 24.0f * (1.0f - fy));
+        uint8_t bg_r = st4_u8(6.0f + 9.0f * (1.0f - fy));
+        uint8_t bg_g = st4_u8(8.0f + 11.0f * (1.0f - fy));
+        uint8_t bg_b = st4_u8(16.0f + 20.0f * (1.0f - fy));
         uint8_t *row = out_rgba + ((size_t)y * (size_t)width * 4u);
         for (uint32_t x = 0u; x < width; ++x) {
             row[x * 4u + 0u] = bg_r;
@@ -345,19 +461,95 @@ bool bloom_st4_render_rgba8(const BloomSt4Volume *vol,
     pr.cy_scr = (float)height * 0.50f;
     pr.scale = (float)height * 1.18f;
 
-    /* 2. Outer [0,1]^3 spacetime box + bottom X-T floor grid */
+    /* 2. Outer [0,1]^3 Tesseract bookshelf corridor + golden-amber X-T floor grid */
     st4_draw_wire_box(&pr, out_rgba, width, height, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
-                      70u, 115u, 165u, 0.55f, 1.4f);
-    for (uint32_t g = 0u; g <= 4u; ++g) {
-        float f = (float)g * 0.25f;
+                      210u, 150u, 65u, 0.42f, 1.3f);
+    for (uint32_t g = 0u; g <= 5u; ++g) {
+        float f = (float)g * 0.20f;
         float ax, ay, bx, by;
         if (st4_project(&pr, f, 1.0f, 0.5f, 0.0f, &ax, &ay, NULL) &&
             st4_project(&pr, f, 1.0f, 0.5f, 1.0f, &bx, &by, NULL)) {
-            st4_draw_line(out_rgba, width, height, ax, ay, bx, by, 1.0f, 52u, 85u, 128u, 0.35f);
+            st4_draw_line(out_rgba, width, height, ax, ay, bx, by, 1.0f, 150u, 108u, 48u, 0.25f);
         }
         if (st4_project(&pr, 0.0f, 1.0f, 0.5f, f, &ax, &ay, NULL) &&
             st4_project(&pr, 1.0f, 1.0f, 0.5f, f, &bx, &by, NULL)) {
-            st4_draw_line(out_rgba, width, height, ax, ay, bx, by, 1.0f, 52u, 85u, 128u, 0.35f);
+            st4_draw_line(out_rgba, width, height, ax, ay, bx, by, 1.0f, 150u, 108u, 48u, 0.25f);
+        }
+    }
+
+    /* 2b. Stacked translucent Edge-Foliation time-slices along corridor */
+    for (uint32_t s = 0u; s < vol->num_slices && s < BLOOM_ST4_MAX_SLICES; ++s) {
+        const BloomSt4FoliationSlice *sl = &vol->slices[s];
+        float dt_slice = fabsf(sl->t - current_t);
+        float near_boost = 0.25f + 0.75f * expf(-dt_slice * 4.5f);
+        float c[4][2];
+        bool okc[4];
+        const float cx_q[4] = {0.0f, 1.0f, 1.0f, 0.0f};
+        const float cy_q[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        for (uint32_t k = 0u; k < 4u; ++k) {
+            okc[k] = st4_project(&pr, cx_q[k], cy_q[k], 0.5f, sl->t, &c[k][0], &c[k][1], NULL);
+        }
+        for (uint32_t k = 0u; k < 4u; ++k) {
+            uint32_t nk = (k + 1u) & 3u;
+            if (okc[k] && okc[nk]) {
+                st4_draw_line(out_rgba, width, height, c[k][0], c[k][1], c[nk][0], c[nk][1],
+                              1.0f, 235u, 168u, 72u, 0.28f * near_boost);
+            }
+        }
+        const uint32_t dim = BLOOM_ST4_SLICE_DIM;
+        for (uint32_t sy = 0u; sy < dim; ++sy) {
+            float fy = ((float)sy + 0.5f) / (float)dim;
+            for (uint32_t sx = 0u; sx < dim; ++sx) {
+                uint8_t ev = sl->edge[sy * dim + sx];
+                if (ev < 30u) continue;
+                float fx = ((float)sx + 0.5f) / (float)dim;
+                float px, py;
+                if (st4_project(&pr, fx, fy, 0.5f, sl->t, &px, &py, NULL)) {
+                    float g = ((float)ev / 255.0f) * 0.55f * near_boost;
+                    int32_t ipx = (int32_t)(px + 0.5f), ipy = (int32_t)(py + 0.5f);
+                    st4_add_px(out_rgba, width, height, ipx, ipy, 255.0f, 185.0f, 82.0f, g);
+                    st4_add_px(out_rgba, width, height, ipx + 1, ipy, 255.0f, 185.0f, 82.0f, g * 0.45f);
+                }
+            }
+        }
+    }
+
+    /* 2c. Dense KLT Worldline Fiber Bundle + Gravitational Metric-Pluck Wave */
+    if (vol->num_fibers > 0u) {
+        int32_t last_idx[256];
+        for (uint32_t k = 0u; k < 256u; ++k) last_idx[k] = -1;
+
+        for (uint32_t i = 0u; i < vol->num_fibers && i < BLOOM_ST4_MAX_FIBERS; ++i) {
+            const BloomSt4FiberNode *b = &vol->fibers[i];
+            uint32_t slot = b->fiber_id & 255u;
+            int32_t prev = last_idx[slot];
+            last_idx[slot] = (int32_t)i;
+
+            if (prev < 0) continue;
+            const BloomSt4FiberNode *a = &vol->fibers[(uint32_t)prev];
+            if (a->fiber_id != b->fiber_id || fabsf(b->t - a->t) > 0.08f) continue;
+
+            float dt_a = fabsf(a->t - current_t);
+            float dt_b = fabsf(b->t - current_t);
+            float env_a = expf(-dt_a * 8.0f);
+            float env_b = expf(-dt_b * 8.0f);
+            float sp_raw = 0.5f * (a->speed + b->speed) * 45.0f - 0.18f;
+            float sp_mix = st4_clampf(sp_raw, 0.0f, 1.0f);
+
+            float amp_a = env_a * (0.012f + 0.042f * sp_mix) *
+                          sinf(dt_a * 42.0f - current_t * 15.0f + (float)(b->fiber_id & 7u));
+            float amp_b = env_b * (0.012f + 0.042f * sp_mix) *
+                          sinf(dt_b * 42.0f - current_t * 15.0f + (float)(b->fiber_id & 7u));
+
+            float ax, ay, bx, by;
+            if (st4_project(&pr, a->x + amp_a, a->y + 0.5f * amp_a, 0.5f, a->t, &ax, &ay, NULL) &&
+                st4_project(&pr, b->x + amp_b, b->y + 0.5f * amp_b, 0.5f, b->t, &bx, &by, NULL)) {
+                float r_c = 250.0f * (1.0f - sp_mix) + 95.0f * sp_mix + 120.0f * env_b;
+                float g_c = 175.0f * (1.0f - sp_mix) + 235.0f * sp_mix + 65.0f * env_b;
+                float b_c =  62.0f * (1.0f - sp_mix) + 255.0f * sp_mix + 45.0f * env_b;
+                float gain = 0.24f + 0.34f * sp_mix + 0.42f * env_b;
+                st4_draw_add_line(out_rgba, width, height, ax, ay, bx, by, r_c, g_c, b_c, gain);
+            }
         }
     }
 

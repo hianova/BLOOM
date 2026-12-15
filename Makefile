@@ -146,7 +146,7 @@ $(BUILD_DIR)/bloom_noneuclid.o: src/bloom_noneuclid.c include/bloom_noneuclid.h 
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/bloom_spacetime4d.o: src/bloom_spacetime4d.c include/bloom_spacetime4d.h include/bloom_surveil.h Makefile
+$(BUILD_DIR)/bloom_spacetime4d.o: src/bloom_spacetime4d.c include/bloom_spacetime4d.h include/bloom_surveil.h include/bloom_flow_track.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -206,9 +206,9 @@ $(BIN_NE_TEST): tests/test_noneuclid.c $(BUILD_DIR)/bloom_noneuclid.o include/bl
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_noneuclid.c $(BUILD_DIR)/bloom_noneuclid.o -lm -o $@
 
-$(BIN_ST4_TEST): tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o include/bloom_spacetime4d.h include/bloom_surveil.h Makefile
+$(BIN_ST4_TEST): tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o $(BUILD_DIR)/bloom_flow_track.o include/bloom_spacetime4d.h include/bloom_surveil.h include/bloom_flow_track.h Makefile
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o -lm -o $@
+	$(CC) $(CFLAGS) tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o $(BUILD_DIR)/bloom_flow_track.o -lm -o $@
 
 $(BIN_METAL_TEST): tests/test_bloom_metal.mm $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o Makefile
 	@mkdir -p $(BUILD_DIR)

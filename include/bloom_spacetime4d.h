@@ -2,6 +2,7 @@
 #define BLOOM_SPACETIME4D_H
 
 #include "bloom_surveil.h"
+#include "bloom_flow_track.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,8 +26,26 @@ extern "C" {
  */
 
 #define BLOOM_ST4_MAX_SAMPLES 4096u
+#define BLOOM_ST4_MAX_FIBERS  16384u
+#define BLOOM_ST4_MAX_SLICES  12u
+#define BLOOM_ST4_SLICE_DIM   64u
 #define BLOOM_ST4_MAX_HITS    64u
 #define BLOOM_ST4_MAX_CPA     32u
+
+typedef struct {
+    float    x;
+    float    y;
+    float    t;
+    float    speed;
+    uint32_t fiber_id;
+    uint8_t  luma;
+    uint8_t  _pad[3];
+} BloomSt4FiberNode;
+
+typedef struct {
+    float   t;
+    uint8_t edge[BLOOM_ST4_SLICE_DIM * BLOOM_ST4_SLICE_DIM];
+} BloomSt4FoliationSlice;
 
 typedef struct {
     float    x;          /**< Normalized image/world X [0..1]. */
@@ -59,10 +78,14 @@ typedef struct {
     float          trip_x0, trip_y0, trip_x1, trip_y1;
     bool           has_tripwire;
     uint8_t        _pad2[3];
-    uint32_t       num_samples;
-    BloomSt4Sample samples[BLOOM_ST4_MAX_SAMPLES];
-    uint32_t       num_cpa;
-    BloomSt4CpaEvent cpa[BLOOM_ST4_MAX_CPA];
+    uint32_t               num_samples;
+    BloomSt4Sample         samples[BLOOM_ST4_MAX_SAMPLES];
+    uint32_t               num_fibers;
+    BloomSt4FiberNode      fibers[BLOOM_ST4_MAX_FIBERS];
+    uint32_t               num_slices;
+    BloomSt4FoliationSlice slices[BLOOM_ST4_MAX_SLICES];
+    uint32_t               num_cpa;
+    BloomSt4CpaEvent       cpa[BLOOM_ST4_MAX_CPA];
 } BloomSt4Volume;
 
 /** Initialize an empty caller-supplied 4D spacetime volume. */
@@ -79,6 +102,15 @@ float bloom_st4_estimate_z(float box_w, float box_h);
 /** Push one surveillance frame of active/coasting tracks into the 4D volume. */
 uint32_t bloom_st4_push_surv_frame(BloomSt4Volume *vol, const BloomSurvState *surv,
                                    float t_norm);
+
+/** Push dense KLT corner trajectories from a frame as 4D worldline fibers. */
+uint32_t bloom_st4_push_klt_frame(BloomSt4Volume *vol, const BloomKltState *klt,
+                                  const uint8_t *rgba, uint32_t width, uint32_t height,
+                                  float t_norm);
+
+/** Capture a 64x64 high-gradient edge foliation slice at normalized timestamp `t_norm`. */
+bool bloom_st4_push_foliation_slice(BloomSt4Volume *vol, const uint8_t *rgba,
+                                    uint32_t width, uint32_t height, float t_norm);
 
 /** Normalize a 4D hyperplane normal & construct an oblique spacetime slice at time t. */
 void bloom_st4_make_oblique_slice(float tilt_x, float tilt_y, float t_center,

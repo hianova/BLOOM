@@ -57,17 +57,39 @@ int main(void) {
     assert(fabsf(vol->cpa[0].x - 0.5f) < 0.08f);
     assert(fabsf(vol->cpa[0].t - 0.5f) < 0.08f);
 
+    /* Feed synthetic texture + KLT corners & foliation edge slices */
+    BloomKltState *klt = (BloomKltState *)calloc(1u, sizeof(BloomKltState));
+    uint8_t *gray = (uint8_t *)calloc(160u * 120u, 1u);
+    uint8_t *pip = (uint8_t *)calloc(160u * 120u * 4u, 1u);
+    assert(klt && gray && pip);
+    bloom_klt_init(klt, NULL);
+    for (uint32_t f = 0u; f < 5u; ++f) {
+        memset(gray, 24u, 160u * 120u);
+        uint32_t bx = 30u + f * 6u;
+        for (uint32_t y = 30u; y < 70u; ++y) {
+            for (uint32_t x = bx; x < bx + 30u; ++x) {
+                gray[y * 160u + x] = (uint8_t)(((x + y) & 8u) ? 235u : 120u);
+            }
+        }
+        for (size_t p = 0; p < 160u * 120u; ++p) {
+            pip[p * 4u + 0u] = gray[p];
+            pip[p * 4u + 1u] = gray[p];
+            pip[p * 4u + 2u] = 220u;
+            pip[p * 4u + 3u] = 255u;
+        }
+        (void)bloom_klt_step_gray8(klt, gray, 160u, 120u);
+        (void)bloom_st4_push_klt_frame(vol, klt, pip, 160u, 120u, (float)f / 4.0f);
+        if (f == 0u || f == 4u) {
+            assert(bloom_st4_push_foliation_slice(vol, pip, 160u, 120u, (float)f / 4.0f));
+        }
+    }
+    assert(vol->num_fibers > 0u);
+    assert(vol->num_slices == 2u);
+
     /* Render 640x360 frame with PiP thumbnail + verify non-zero & bounds guard */
     const uint32_t rw = 640u, rh = 360u;
     uint8_t *frame = (uint8_t *)calloc((size_t)rw * rh * 4u, 1u);
-    uint8_t *pip = (uint8_t *)calloc(160u * 120u * 4u, 1u);
-    assert(frame && pip);
-    for (size_t i = 0; i < 160u * 120u; ++i) {
-        pip[i * 4u + 0u] = 40u;
-        pip[i * 4u + 1u] = 160u;
-        pip[i * 4u + 2u] = 220u;
-        pip[i * 4u + 3u] = 255u;
-    }
+    assert(frame != NULL);
 
     assert(!bloom_st4_render_rgba8(vol, &hp, 0.4f, 0.3f, 0.5f, pip, 160u, 120u, frame, 0u, rh));
     assert(!bloom_st4_render_rgba8(vol, &hp, 0.4f, 0.3f, 0.5f, pip, 160u, 120u, frame, 9000u, rh));
@@ -79,10 +101,12 @@ int main(void) {
     }
     assert(lum_sum > 1000000ull);
 
-    printf("ALL 4D SPACETIME SURVEIL TESTS PASSED! (samples=%u hits=%u cpa=%u lum=%llu)\n",
-           vol->num_samples, nh, nc, (unsigned long long)lum_sum);
+    printf("ALL 4D SPACETIME SURVEIL TESTS PASSED! (samples=%u fibers=%u slices=%u hits=%u cpa=%u lum=%llu)\n",
+           vol->num_samples, vol->num_fibers, vol->num_slices, nh, nc, (unsigned long long)lum_sum);
 
     free(pip);
+    free(gray);
+    free(klt);
     free(frame);
     free(vol);
     return 0;

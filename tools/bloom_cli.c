@@ -1509,12 +1509,17 @@ static int cmd_spacetime(int argc, char **argv) {
     if (dec_h < 16u) dec_h = 16u;
 
     size_t pip_bytes = (size_t)dec_w * (size_t)dec_h * 4u;
+    size_t gray_bytes = (size_t)dec_w * (size_t)dec_h;
     uint8_t *pip_ring = (uint8_t *)malloc(pip_bytes * (size_t)max_in_frames);
     BloomSt4Volume *vol = (BloomSt4Volume *)calloc(1u, sizeof(BloomSt4Volume));
+    BloomKltState *klt = (BloomKltState *)calloc(1u, sizeof(BloomKltState));
+    uint8_t *gray_buf = (uint8_t *)malloc(gray_bytes);
     uint8_t *out_rgba = (uint8_t *)malloc((size_t)out_w * (size_t)out_h * 4u);
-    if (!pip_ring || !vol || !out_rgba) {
+    if (!pip_ring || !vol || !klt || !gray_buf || !out_rgba) {
         free(pip_ring);
         free(vol);
+        free(klt);
+        free(gray_buf);
         free(out_rgba);
         return 1;
     }
@@ -1525,13 +1530,13 @@ static int cmd_spacetime(int argc, char **argv) {
 
     int pipe_in[2];
     if (pipe(pipe_in) != 0) {
-        free(pip_ring); free(vol); free(out_rgba);
+        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
         return 1;
     }
     pid_t dec_pid = fork();
     if (dec_pid < 0) {
         close(pipe_in[0]); close(pipe_in[1]);
-        free(pip_ring); free(vol); free(out_rgba);
+        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
         return 1;
     }
     if (dec_pid == 0) {
@@ -1550,6 +1555,19 @@ static int cmd_spacetime(int argc, char **argv) {
 
     static BloomSurvState surv_st;
     bloom_surv_init(&surv_st, &cfg);
+    BloomKltConfig kcfg;
+    memset(&kcfg, 0, sizeof(kcfg));
+    kcfg.corner_mode = BLOOM_KLT_CORNER_SHITOMASI;
+    kcfg.max_corners = BLOOM_KLT_MAX_CORNERS;
+    kcfg.win_half = 3u;
+    kcfg.max_iters = 10u;
+    kcfg.min_dist = 8.0f;
+    kcfg.min_eig_thresh = 8.0f;
+    kcfg.fast_thresh = 16.0f;
+    kcfg.err_thresh = 35.0f;
+    kcfg.fb_err_thresh = 2.0f;
+    bloom_klt_init(klt, &kcfg);
+
     bloom_st4_init(vol);
     bloom_st4_set_overlay(vol,
                           cfg.num_zones > 0u,
@@ -1573,9 +1591,24 @@ static int cmd_spacetime(int argc, char **argv) {
             got += (size_t)n;
         }
         if (got < pip_bytes) break;
+
+        for (size_t p = 0u; p < gray_bytes; ++p) {
+            uint32_t yv = ((uint32_t)dst[p * 4u + 0u] * 77u +
+                           (uint32_t)dst[p * 4u + 1u] * 150u +
+                           (uint32_t)dst[p * 4u + 2u] * 29u) >> 8u;
+            gray_buf[p] = (uint8_t)(yv > 255u ? 255u : yv);
+        }
+
         (void)bloom_surv_step_rgba8(&surv_st, dst, dec_w, dec_h);
+        (void)bloom_klt_step_gray8(klt, gray_buf, dec_w, dec_h);
+
         float tn = (float)n_vid / (float)(max_in_frames > 1u ? (max_in_frames - 1u) : 1u);
         (void)bloom_st4_push_surv_frame(vol, &surv_st, tn);
+        (void)bloom_st4_push_klt_frame(vol, klt, dst, dec_w, dec_h, tn);
+        if ((n_vid % 12u) == 0u && vol->num_slices < 10u) {
+            (void)bloom_st4_push_foliation_slice(vol, dst, dec_w, dec_h, tn);
+        }
+
         bloom_surv_draw_hud_rgba8(&surv_st, dst, dec_w, dec_h);
         n_vid++;
     }
@@ -1584,16 +1617,24 @@ static int cmd_spacetime(int argc, char **argv) {
     waitpid(dec_pid, &st_dec, 0);
 
     if (n_vid > 1u) {
-        /* Rescale recorded sample timestamps tightly into [0..1] over actual video frame count. */
+        /* Rescale recorded sample, fiber & slice timestamps tightly into [0..1]. */
         float inv_span = (float)(max_in_frames - 1u) / (float)(n_vid - 1u);
         for (uint32_t i = 0u; i < vol->num_samples; ++i) {
             float ts = vol->samples[i].t * inv_span;
             vol->samples[i].t = (ts > 1.0f) ? 1.0f : ts;
         }
+        for (uint32_t i = 0u; i < vol->num_fibers; ++i) {
+            float ts = vol->fibers[i].t * inv_span;
+            vol->fibers[i].t = (ts > 1.0f) ? 1.0f : ts;
+        }
+        for (uint32_t i = 0u; i < vol->num_slices; ++i) {
+            float ts = vol->slices[i].t * inv_span;
+            vol->slices[i].t = (ts > 1.0f) ? 1.0f : ts;
+        }
     }
     uint32_t cpa_cnt = bloom_st4_detect_cpa(vol, 0.14f, 0.08f);
 
-    uint32_t out_frames = (n_vid >= 180u) ? n_vid : 210u;
+    uint32_t out_frames = (n_vid >= 240u) ? n_vid : 240u;
     char dim_arg[64], fps_arg[32];
     snprintf(dim_arg, sizeof(dim_arg), "%ux%u", out_w, out_h);
     snprintf(fps_arg, sizeof(fps_arg), "%u", out_fps);
@@ -1601,13 +1642,13 @@ static int cmd_spacetime(int argc, char **argv) {
     int pipe_out[2];
     if (pipe(pipe_out) != 0 || n_vid == 0u) {
         if (n_vid > 0u) { close(pipe_out[0]); close(pipe_out[1]); }
-        free(pip_ring); free(vol); free(out_rgba);
+        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
         return 1;
     }
     pid_t enc_pid = fork();
     if (enc_pid < 0) {
         close(pipe_out[0]); close(pipe_out[1]);
-        free(pip_ring); free(vol); free(out_rgba);
+        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
         return 1;
     }
     if (enc_pid == 0) {
@@ -1637,8 +1678,8 @@ static int cmd_spacetime(int argc, char **argv) {
 
         BloomSt4Hyperplane hp;
         bloom_st4_make_oblique_slice(0.55f * sinf(u * 4.5f), -0.28f * cosf(u * 3.1f), u, &hp);
-        float yaw = -0.62f + 1.32f * u;
-        float pitch = 0.34f + 0.14f * sinf(u * 6.283185f);
+        float yaw = -0.85f + 1.70f * u;
+        float pitch = 0.28f + 0.16f * sinf(u * 6.283185f);
 
         (void)bloom_st4_render_rgba8(vol, &hp, yaw, pitch, u, pip, dec_w, dec_h,
                                      out_rgba, out_w, out_h);
@@ -1656,11 +1697,13 @@ static int cmd_spacetime(int argc, char **argv) {
     int st_enc = 0;
     waitpid(enc_pid, &st_enc, 0);
 
-    printf("BLOOM SPACETIME4D OK: vid_frames=%u out_frames=%u (%ux%u) samples=%u cpa=%u -> %s\n",
-           n_vid, out_frames, out_w, out_h, vol->num_samples, cpa_cnt, out_mp4);
+    printf("BLOOM SPACETIME4D OK: vid_frames=%u out_frames=%u (%ux%u) samples=%u fibers=%u slices=%u cpa=%u -> %s\n",
+           n_vid, out_frames, out_w, out_h, vol->num_samples, vol->num_fibers, vol->num_slices, cpa_cnt, out_mp4);
 
     free(pip_ring);
     free(vol);
+    free(klt);
+    free(gray_buf);
     free(out_rgba);
     return (enc_ok && WIFEXITED(st_enc) && WEXITSTATUS(st_enc) == 0) ? 0 : 1;
 }
