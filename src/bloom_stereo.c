@@ -189,6 +189,10 @@ static void stereo_rgba_to_gray(const uint8_t *rgba, uint8_t *gray,
 
 static void stereo_census_5x5(const uint8_t *gray, uint32_t *census,
                               uint32_t w, uint32_t h) {
+    if (!gray || !census || w == 0u || h == 0u ||
+        w > BLOOM_STEREO_MAX_W || h > BLOOM_STEREO_MAX_H) {
+        return;
+    }
     for (uint32_t y = 0u; y < h; ++y) {
         for (uint32_t x = 0u; x < w; ++x) {
             const uint8_t center = gray[(size_t)y * (size_t)w + (size_t)x];
@@ -215,6 +219,10 @@ static void stereo_census_5x5(const uint8_t *gray, uint32_t *census,
 
 static void stereo_compute_hamming_cost(BloomStereoState *st,
                                         uint32_t w, uint32_t h, uint32_t dmax) {
+    if (!st || w == 0u || h == 0u || w > BLOOM_STEREO_MAX_W || h > BLOOM_STEREO_MAX_H ||
+        dmax == 0u || dmax > BLOOM_STEREO_MAX_DISP) {
+        return;
+    }
     for (uint32_t y = 0u; y < h; ++y) {
         const size_t row_pix = (size_t)y * (size_t)w;
         for (uint32_t x = 0u; x < w; ++x) {
@@ -264,6 +272,10 @@ static void stereo_sgm_step_dp(const uint8_t *c_ptr, const uint16_t *dp_prev,
 
 static void stereo_sgm_pass_lr(BloomStereoState *st, uint32_t w, uint32_t h,
                                uint32_t dmax, uint32_t p1, uint32_t p2) {
+    if (!st || w == 0u || h == 0u || w > BLOOM_STEREO_MAX_W || h > BLOOM_STEREO_MAX_H ||
+        dmax == 0u || dmax > BLOOM_STEREO_MAX_DISP) {
+        return;
+    }
     uint16_t dp_prev[BLOOM_STEREO_MAX_DISP];
     uint16_t dp_curr[BLOOM_STEREO_MAX_DISP];
 
@@ -295,6 +307,10 @@ static void stereo_sgm_pass_lr(BloomStereoState *st, uint32_t w, uint32_t h,
 
 static void stereo_sgm_pass_rl(BloomStereoState *st, uint32_t w, uint32_t h,
                                uint32_t dmax, uint32_t p1, uint32_t p2) {
+    if (!st || w == 0u || h == 0u || w > BLOOM_STEREO_MAX_W || h > BLOOM_STEREO_MAX_H ||
+        dmax == 0u || dmax > BLOOM_STEREO_MAX_DISP) {
+        return;
+    }
     uint16_t dp_prev[BLOOM_STEREO_MAX_DISP];
     uint16_t dp_curr[BLOOM_STEREO_MAX_DISP];
 
@@ -326,79 +342,135 @@ static void stereo_sgm_pass_rl(BloomStereoState *st, uint32_t w, uint32_t h,
     }
 }
 
-static void stereo_sgm_pass_tb(BloomStereoState *st, uint32_t w, uint32_t h,
-                               uint32_t dmax, uint32_t p1, uint32_t p2) {
-    uint16_t dp_curr[BLOOM_STEREO_MAX_DISP];
-
-    for (uint32_t x = 0u; x < w; ++x) {
-        const uint8_t *c0 = st->cost + ((size_t)x * (size_t)dmax);
-        uint16_t *a0 = st->agg + ((size_t)x * (size_t)dmax);
-        uint16_t *dp0 = st->dp_row + ((size_t)x * (size_t)dmax);
-        for (uint32_t d = 0u; d < dmax; ++d) {
-            uint16_t v = (uint16_t)c0[d];
-            dp0[d] = v;
-            a0[d] = (uint16_t)((uint32_t)a0[d] + (uint32_t)v);
-        }
-    }
-
-    for (uint32_t y = 1u; y < h; ++y) {
-        const size_t row_pix = (size_t)y * (size_t)w;
-        const size_t prev_row_pix = (size_t)(y - 1u) * (size_t)w;
-        for (uint32_t x = 0u; x < w; ++x) {
-            uint16_t *dp_prev = st->dp_row + ((size_t)x * (size_t)dmax);
-            uint16_t min_prev = 0xFFFFu;
-            for (uint32_t d = 0u; d < dmax; ++d) {
-                if (dp_prev[d] < min_prev) min_prev = dp_prev[d];
-            }
-            const size_t p = row_pix + (size_t)x;
-            const size_t p_up = prev_row_pix + (size_t)x;
-            uint32_t p2_eff = stereo_sgm_adaptive_p2(st->gray_l[p], st->gray_l[p_up], p1, p2);
-            stereo_sgm_step_dp(st->cost + p * (size_t)dmax, dp_prev, min_prev,
-                               p1, p2_eff, dmax, dp_curr, st->agg + p * (size_t)dmax);
-            for (uint32_t d = 0u; d < dmax; ++d) {
-                dp_prev[d] = dp_curr[d];
-            }
-        }
+static void stereo_sgm_seed_px(BloomStereoState *st, uint32_t w, uint32_t dmax,
+                               uint32_t y, uint32_t x) {
+    const size_t p = (size_t)y * (size_t)w + (size_t)x;
+    const uint8_t *c0 = st->cost + (p * (size_t)dmax);
+    uint16_t *a0 = st->agg + (p * (size_t)dmax);
+    uint16_t *dp0 = st->dp_row + ((size_t)x * (size_t)dmax);
+    for (uint32_t d = 0u; d < dmax; ++d) {
+        uint16_t v = (uint16_t)c0[d];
+        dp0[d] = v;
+        a0[d] = (uint16_t)((uint32_t)a0[d] + (uint32_t)v);
     }
 }
 
-static void stereo_sgm_pass_bt(BloomStereoState *st, uint32_t w, uint32_t h,
-                               uint32_t dmax, uint32_t p1, uint32_t p2) {
+static void stereo_sgm_advance_px(BloomStereoState *st, uint32_t dmax,
+                                  uint32_t p1, uint32_t p2,
+                                  size_t p, size_t p_prev,
+                                  uint32_t x_cur, uint32_t x_prev,
+                                  uint16_t *dp_curr) {
+    uint16_t *dp_prev = st->dp_row + ((size_t)x_prev * (size_t)dmax);
+    uint16_t min_prev = 0xFFFFu;
+    for (uint32_t d = 0u; d < dmax; ++d) {
+        if (dp_prev[d] < min_prev) min_prev = dp_prev[d];
+    }
+    uint32_t p2_eff = stereo_sgm_adaptive_p2(st->gray_l[p], st->gray_l[p_prev], p1, p2);
+    stereo_sgm_step_dp(st->cost + p * (size_t)dmax, dp_prev, min_prev,
+                       p1, p2_eff, dmax, dp_curr, st->agg + p * (size_t)dmax);
+    uint16_t *dp_dst = st->dp_row + ((size_t)x_cur * (size_t)dmax);
+    for (uint32_t d = 0u; d < dmax; ++d) {
+        dp_dst[d] = dp_curr[d];
+    }
+}
+
+/* Row-sweeping 2D SGM pass using st->dp_row for vertical (dx=0) and diagonal (dx=+/-1) passes. */
+static void stereo_sgm_pass_2d(BloomStereoState *st, uint32_t p1, uint32_t p2,
+                               int32_t dx, int32_t dy) {
+    if (!st) return;
+    const uint32_t w = st->work_w;
+    const uint32_t h = st->work_h;
+    const uint32_t dmax = st->active_disp;
+    if (w == 0u || h == 0u || w > BLOOM_STEREO_MAX_W || h > BLOOM_STEREO_MAX_H ||
+        dmax == 0u || dmax > BLOOM_STEREO_MAX_DISP) {
+        return;
+    }
     uint16_t dp_curr[BLOOM_STEREO_MAX_DISP];
-    const uint32_t y_last = h - 1u;
-    const size_t last_row_pix = (size_t)y_last * (size_t)w;
+    uint32_t y_prev = (dy > 0) ? 0u : (h - 1u);
 
     for (uint32_t x = 0u; x < w; ++x) {
-        const size_t p = last_row_pix + (size_t)x;
-        const uint8_t *c0 = st->cost + (p * (size_t)dmax);
-        uint16_t *a0 = st->agg + (p * (size_t)dmax);
-        uint16_t *dp0 = st->dp_row + ((size_t)x * (size_t)dmax);
-        for (uint32_t d = 0u; d < dmax; ++d) {
-            uint16_t v = (uint16_t)c0[d];
-            dp0[d] = v;
-            a0[d] = (uint16_t)((uint32_t)a0[d] + (uint32_t)v);
-        }
+        stereo_sgm_seed_px(st, w, dmax, y_prev, x);
     }
 
-    for (uint32_t y = y_last; y > 0u; --y) {
-        const size_t row_pix = (size_t)(y - 1u) * (size_t)w;
-        const size_t prev_row_pix = (size_t)y * (size_t)w;
+    for (uint32_t step = 1u; step < h; ++step) {
+        if (dy <= 0 && y_prev == 0u) break;
+        const uint32_t y_cur = (dy > 0) ? (y_prev + 1u) : (y_prev - 1u);
+        if (y_cur >= h) break;
+        const size_t row_pix = (size_t)y_cur * (size_t)w;
+        const size_t prev_row_pix = (size_t)y_prev * (size_t)w;
+        if (dx == 0) {
+            for (uint32_t x = 0u; x < w; ++x) {
+                stereo_sgm_advance_px(st, dmax, p1, p2,
+                                      row_pix + (size_t)x, prev_row_pix + (size_t)x,
+                                      x, x, dp_curr);
+            }
+        } else if (dx > 0) {
+            for (uint32_t xi = w; xi > 1u; --xi) {
+                const uint32_t x = xi - 1u;
+                stereo_sgm_advance_px(st, dmax, p1, p2,
+                                      row_pix + (size_t)x, prev_row_pix + (size_t)(x - 1u),
+                                      x, x - 1u, dp_curr);
+            }
+            stereo_sgm_seed_px(st, w, dmax, y_cur, 0u);
+        } else {
+            for (uint32_t x = 0u; x + 1u < w; ++x) {
+                stereo_sgm_advance_px(st, dmax, p1, p2,
+                                      row_pix + (size_t)x, prev_row_pix + (size_t)(x + 1u),
+                                      x, x + 1u, dp_curr);
+            }
+            stereo_sgm_seed_px(st, w, dmax, y_cur, w - 1u);
+        }
+        y_prev = y_cur;
+    }
+}
+
+/* 3x3 valid-neighbor median filter: fills isolated speckle holes and prunes isolated outliers. */
+static void stereo_median_filter_3x3(BloomStereoState *st, uint32_t w, uint32_t h) {
+    if (!st || w == 0u || h == 0u || w > BLOOM_STEREO_MAX_W || h > BLOOM_STEREO_MAX_H) {
+        return;
+    }
+    for (uint32_t y = 0u; y < h; ++y) {
+        const uint32_t y0 = (y > 0u) ? (y - 1u) : 0u;
+        const uint32_t y1 = (y + 1u < h) ? (y + 1u) : (h - 1u);
+        const size_t row_pix = (size_t)y * (size_t)w;
         for (uint32_t x = 0u; x < w; ++x) {
-            uint16_t *dp_prev = st->dp_row + ((size_t)x * (size_t)dmax);
-            uint16_t min_prev = 0xFFFFu;
-            for (uint32_t d = 0u; d < dmax; ++d) {
-                if (dp_prev[d] < min_prev) min_prev = dp_prev[d];
+            const uint32_t x0 = (x > 0u) ? (x - 1u) : 0u;
+            const uint32_t x1 = (x + 1u < w) ? (x + 1u) : (w - 1u);
+            float vals[9];
+            uint32_t cnt = 0u;
+            for (uint32_t ny = y0; ny <= y1; ++ny) {
+                const size_t nrow = (size_t)ny * (size_t)w;
+                for (uint32_t nx = x0; nx <= x1; ++nx) {
+                    const float v = st->disp_map[nrow + (size_t)nx];
+                    if (v >= 0.0f && cnt < 9u) {
+                        vals[cnt++] = v;
+                    }
+                }
             }
             const size_t p = row_pix + (size_t)x;
-            const size_t p_dn = prev_row_pix + (size_t)x;
-            uint32_t p2_eff = stereo_sgm_adaptive_p2(st->gray_l[p], st->gray_l[p_dn], p1, p2);
-            stereo_sgm_step_dp(st->cost + p * (size_t)dmax, dp_prev, min_prev,
-                               p1, p2_eff, dmax, dp_curr, st->agg + p * (size_t)dmax);
-            for (uint32_t d = 0u; d < dmax; ++d) {
-                dp_prev[d] = dp_curr[d];
+            const float center = st->disp_map[p];
+            if (cnt == 0u || (center < 0.0f && cnt < 5u) || (center >= 0.0f && cnt <= 2u)) {
+                st->disp_r[p] = -1.0f;
+                continue;
             }
+            for (uint32_t i = 1u; i < cnt; ++i) {
+                const float key = vals[i];
+                uint32_t j = i;
+                while (j > 0u && vals[j - 1u] > key) {
+                    vals[j] = vals[j - 1u];
+                    --j;
+                }
+                vals[j] = key;
+            }
+            const uint32_t mid = cnt >> 1u;
+            float med = vals[mid];
+            if ((cnt & 1u) == 0u && mid > 0u) {
+                med = 0.5f * (vals[mid - 1u] + vals[mid]);
+            }
+            st->disp_r[p] = med;
         }
     }
+    memcpy(st->disp_map, st->disp_r, (size_t)w * (size_t)h * sizeof(float));
 }
 
 static float stereo_quadratic_subpixel(uint32_t d_best, float c_m, float c_0, float c_p) {
@@ -432,6 +504,10 @@ bool bloom_stereo_sgm_step(BloomStereoState *st,
         if (work_w > BLOOM_STEREO_MAX_W) work_w = BLOOM_STEREO_MAX_W;
         if (work_h > BLOOM_STEREO_MAX_H) work_h = BLOOM_STEREO_MAX_H;
     }
+    if (work_w == 0u || work_h == 0u ||
+        work_w > BLOOM_STEREO_MAX_W || work_h > BLOOM_STEREO_MAX_H) {
+        return false;
+    }
 
     const float scale_x = (float)work_w / (float)width;
     const float scale_y = (float)work_h / (float)height;
@@ -460,13 +536,17 @@ bool bloom_stereo_sgm_step(BloomStereoState *st,
     /* 3. Hamming matching cost volume. */
     stereo_compute_hamming_cost(st, work_w, work_h, dmax);
 
-    /* 4. 4-path Semi-Global Matching (L->R, R->L, T->B, B->T). */
+    /* 4. 8-path Semi-Global Matching (4 cardinal + 4 diagonal passes). */
     const size_t vol_elems = (size_t)work_w * (size_t)work_h * (size_t)dmax;
     memset(st->agg, 0, vol_elems * sizeof(uint16_t));
     stereo_sgm_pass_lr(st, work_w, work_h, dmax, st->cfg.sgm_p1, st->cfg.sgm_p2);
     stereo_sgm_pass_rl(st, work_w, work_h, dmax, st->cfg.sgm_p1, st->cfg.sgm_p2);
-    stereo_sgm_pass_tb(st, work_w, work_h, dmax, st->cfg.sgm_p1, st->cfg.sgm_p2);
-    stereo_sgm_pass_bt(st, work_w, work_h, dmax, st->cfg.sgm_p1, st->cfg.sgm_p2);
+    stereo_sgm_pass_2d(st, st->cfg.sgm_p1, st->cfg.sgm_p2,  0,  1);
+    stereo_sgm_pass_2d(st, st->cfg.sgm_p1, st->cfg.sgm_p2,  0, -1);
+    stereo_sgm_pass_2d(st, st->cfg.sgm_p1, st->cfg.sgm_p2,  1,  1);
+    stereo_sgm_pass_2d(st, st->cfg.sgm_p1, st->cfg.sgm_p2, -1,  1);
+    stereo_sgm_pass_2d(st, st->cfg.sgm_p1, st->cfg.sgm_p2,  1, -1);
+    stereo_sgm_pass_2d(st, st->cfg.sgm_p1, st->cfg.sgm_p2, -1, -1);
 
     /* 5. Left & Right Winner-Take-All + quadratic sub-pixel refinement. */
     for (uint32_t y = 0u; y < work_h; ++y) {
@@ -515,15 +595,10 @@ bool bloom_stereo_sgm_step(BloomStereoState *st,
         }
     }
 
-    /* 6. Left-Right consistency check + metric depth projection. */
+    /* 6. Left-Right consistency check. */
     const float fb = st->work_fx * st->cfg.baseline_m;
     const float lr_tol = st->cfg.lr_max_diff;
     const float min_d_work = st->cfg.min_disparity * scale_x;
-
-    uint32_t valid_cnt = 0u;
-    uint32_t invalid_cnt = 0u;
-    float min_z = 1e9f;
-    double sum_z = 0.0;
 
     for (uint32_t y = 0u; y < work_h; ++y) {
         const size_t row_pix = (size_t)y * (size_t)work_w;
@@ -532,15 +607,11 @@ bool bloom_stereo_sgm_step(BloomStereoState *st,
             const float dl = st->disp_map[p];
             if (dl < min_d_work) {
                 st->disp_map[p] = -1.0f;
-                st->depth_m[p] = 0.0f;
-                invalid_cnt++;
                 continue;
             }
             const float xr_f = (float)x - dl;
             if (xr_f < 0.0f || xr_f > (float)(work_w - 1u)) {
                 st->disp_map[p] = -1.0f;
-                st->depth_m[p] = 0.0f;
-                invalid_cnt++;
                 continue;
             }
             uint32_t xr = (uint32_t)lroundf(xr_f);
@@ -548,22 +619,32 @@ bool bloom_stereo_sgm_step(BloomStereoState *st,
             const float dr = st->disp_r[row_pix + (size_t)xr];
             if (fabsf(dl - dr) > lr_tol) {
                 st->disp_map[p] = -1.0f;
-                st->depth_m[p] = 0.0f;
-                invalid_cnt++;
                 continue;
             }
-
             st->disp_map[p] = dl * inv_scale_x;
-            if (dl > 0.1f) {
-                const float z = fb / dl;
-                st->depth_m[p] = z;
-                if (z < min_z) min_z = z;
-                sum_z += (double)z;
-                valid_cnt++;
-            } else {
-                st->depth_m[p] = 0.0f;
-                invalid_cnt++;
-            }
+        }
+    }
+
+    /* 7. 3x3 valid-neighbor median filter + metric depth projection. */
+    stereo_median_filter_3x3(st, work_w, work_h);
+
+    uint32_t valid_cnt = 0u;
+    uint32_t invalid_cnt = 0u;
+    float min_z = 1e9f;
+    double sum_z = 0.0;
+    const size_t total_pix = (size_t)work_w * (size_t)work_h;
+    for (size_t p = 0u; p < total_pix; ++p) {
+        const float d_in = st->disp_map[p];
+        const float d_work = d_in * scale_x;
+        if (d_in >= 0.0f && d_work > 0.1f) {
+            const float z = fb / d_work;
+            st->depth_m[p] = z;
+            if (z < min_z) min_z = z;
+            sum_z += (double)z;
+            valid_cnt++;
+        } else {
+            st->depth_m[p] = 0.0f;
+            invalid_cnt++;
         }
     }
 

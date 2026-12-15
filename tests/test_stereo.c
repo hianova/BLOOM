@@ -268,15 +268,224 @@ static int test_sgm_subpixel_and_occlusion(void) {
     cfg.max_disparity = 32u;
     bloom_stereo_init(&g_stereo, &cfg);
     ASSERT_TRUE(bloom_stereo_sgm_step(&g_stereo, l_hd, r_hd, W_HD, H_HD));
-    ASSERT_TRUE(g_stereo.work_w == 320u && g_stereo.work_h == 240u);
+    ASSERT_TRUE(g_stereo.work_w == 480u && g_stereo.work_h == 360u);
     double hd_z_true = (520.0 * 0.12) / 24.0;
     printf("[test_stereo] sgm_hd_downsample: mean_z=%.3f (true=%.3f) valid=%u\n",
            (double)g_stereo.mean_depth_m, hd_z_true, g_stereo.valid_pixels);
-    ASSERT_TRUE(g_stereo.valid_pixels > 50000u);
+    ASSERT_TRUE(g_stereo.valid_pixels > 120000u);
     ASSERT_TRUE(fabs((double)g_stereo.mean_depth_m - hd_z_true) < 0.12);
 
     free(l_hd);
     free(r_hd);
+    return 0;
+}
+
+static int check_plane_disparity(uint32_t w, uint32_t h, float d_true,
+                                 uint32_t max_disp, uint32_t seed) {
+    const size_t bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *left = (uint8_t *)malloc(bytes);
+    uint8_t *right = (uint8_t *)malloc(bytes);
+    ASSERT_TRUE(left != NULL && right != NULL);
+
+    for (uint32_t y = 0u; y < h; ++y) {
+        for (uint32_t x = 0u; x < w; ++x) {
+            set_rgba_gray(left, w, x, y, sample_tex((float)x, (float)y, seed));
+            set_rgba_gray(right, w, x, y, sample_tex((float)x + d_true, (float)y, seed));
+        }
+    }
+
+    BloomStereoConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fx = 360.0f;
+    cfg.fy = 360.0f;
+    cfg.baseline_m = 0.12f;
+    cfg.max_disparity = max_disp;
+    cfg.sgm_p1 = 8u;
+    cfg.sgm_p2 = 32u;
+    cfg.lr_max_diff = 1.5f;
+    cfg.min_disparity = 0.5f;
+    cfg.subpixel_enable = true;
+
+    bloom_stereo_init(&g_stereo, &cfg);
+    ASSERT_TRUE(bloom_stereo_sgm_step(&g_stereo, left, right, w, h));
+    ASSERT_TRUE(g_stereo.work_w == w && g_stereo.work_h == h);
+    ASSERT_TRUE(g_stereo.valid_pixels + g_stereo.invalid_pixels == w * h);
+
+    double sum_err = 0.0;
+    uint32_t roi_tot = 0u, roi_val = 0u;
+    const uint32_t x_start = (uint32_t)ceilf(d_true) + 8u;
+    for (uint32_t y = 8u; y + 8u < h; ++y) {
+        for (uint32_t x = x_start; x + 8u < w; ++x) {
+            const size_t p = (size_t)y * (size_t)w + (size_t)x;
+            float d = g_stereo.disp_map[p];
+            roi_tot++;
+            if (d >= 0.0f) {
+                ASSERT_TRUE(g_stereo.depth_m[p] > 0.0f);
+                sum_err += fabs((double)d - (double)d_true);
+                roi_val++;
+            } else {
+                ASSERT_TRUE(g_stereo.depth_m[p] == 0.0f);
+            }
+        }
+    }
+    double mae = sum_err / (double)roi_val;
+    printf("[test_stereo] native %ux%u (d=%.2f, dmax=%u): valid=%u/%u mae=%.3f px\n",
+           w, h, (double)d_true, max_disp, roi_val, roi_tot, mae);
+    ASSERT_TRUE(roi_val * 100u >= roi_tot * 95u);
+    ASSERT_TRUE(mae < 0.35);
+
+    free(left);
+    free(right);
+    return 0;
+}
+
+static int test_native_middlebury_resolutions(void) {
+    /* Tsukuba native (384x288), Cones native (450x375), and max native (480x384). */
+    if (check_plane_disparity(384u, 288u, 15.25f, 32u, 11u) != 0) return 1;
+    if (check_plane_disparity(450u, 375u, 38.40f, 64u, 13u) != 0) return 1;
+    if (check_plane_disparity(BLOOM_STEREO_MAX_W, BLOOM_STEREO_MAX_H, 42.15f, 64u, 15u) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+static int test_8path_diagonal_aggregation(void) {
+    const uint32_t W = 240u, H = 180u;
+    const size_t bytes = (size_t)W * (size_t)H * 4u;
+    uint8_t *left = (uint8_t *)malloc(bytes);
+    uint8_t *right = (uint8_t *)malloc(bytes);
+    ASSERT_TRUE(left != NULL && right != NULL);
+
+    /* 45-degree diagonal foreground band (d=18) over background (d=6). */
+    const float d_bg = 6.0f;
+    const float d_fg = 18.0f;
+    for (uint32_t y = 0u; y < H; ++y) {
+        for (uint32_t x = 0u; x < W; ++x) {
+            int32_t diag_l = (int32_t)x - (int32_t)y;
+            bool in_fg_l = (y >= 24u && y < 156u && diag_l >= -10 && diag_l <= 30);
+            set_rgba_gray(left, W, x, y,
+                          in_fg_l ? sample_tex((float)x, (float)y, 17u)
+                                  : sample_tex((float)x, (float)y, 19u));
+
+            int32_t xr_fg = (int32_t)x + 18;
+            int32_t diag_r = xr_fg - (int32_t)y;
+            bool in_fg_r = (y >= 24u && y < 156u && diag_r >= -10 && diag_r <= 30);
+            set_rgba_gray(right, W, x, y,
+                          in_fg_r ? sample_tex((float)x + d_fg, (float)y, 17u)
+                                  : sample_tex((float)x + d_bg, (float)y, 19u));
+        }
+    }
+
+    BloomStereoConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fx = 220.0f;
+    cfg.fy = 220.0f;
+    cfg.baseline_m = 0.12f;
+    cfg.max_disparity = 32u;
+    cfg.sgm_p1 = 8u;
+    cfg.sgm_p2 = 32u;
+    cfg.lr_max_diff = 1.5f;
+    cfg.min_disparity = 0.5f;
+    cfg.subpixel_enable = true;
+
+    bloom_stereo_init(&g_stereo, &cfg);
+    ASSERT_TRUE(bloom_stereo_sgm_step(&g_stereo, left, right, W, H));
+
+    double fg_err = 0.0, bg_err = 0.0;
+    uint32_t fg_tot = 0u, fg_val = 0u, bg_tot = 0u, bg_val = 0u;
+    for (uint32_t y = 32u; y < 148u; ++y) {
+        for (uint32_t x = 26u; x < W - 8u; ++x) {
+            int32_t diag = (int32_t)x - (int32_t)y;
+            float d = g_stereo.disp_map[(size_t)y * (size_t)W + (size_t)x];
+            if (diag >= -4 && diag <= 24) {
+                fg_tot++;
+                if (d >= 0.0f) {
+                    fg_err += fabs((double)d - (double)d_fg);
+                    fg_val++;
+                }
+            } else if (diag >= 38) {
+                bg_tot++;
+                if (d >= 0.0f) {
+                    bg_err += fabs((double)d - (double)d_bg);
+                    bg_val++;
+                }
+            }
+        }
+    }
+    double fg_mae = fg_err / (double)fg_val;
+    double bg_mae = bg_err / (double)bg_val;
+    printf("[test_stereo] 8path_diag: fg_val=%u/%u mae=%.3f bg_val=%u/%u mae=%.3f\n",
+           fg_val, fg_tot, fg_mae, bg_val, bg_tot, bg_mae);
+    ASSERT_TRUE(fg_val * 100u >= fg_tot * 90u);
+    ASSERT_TRUE(bg_val * 100u >= bg_tot * 90u);
+    ASSERT_TRUE(fg_mae < 0.35);
+    ASSERT_TRUE(bg_mae < 0.35);
+
+    free(left);
+    free(right);
+    return 0;
+}
+
+static int test_3x3_median_speckle_filter(void) {
+    const uint32_t W = 160u, H = 120u;
+    const size_t bytes = (size_t)W * (size_t)H * 4u;
+    uint8_t *left = (uint8_t *)malloc(bytes);
+    uint8_t *right = (uint8_t *)malloc(bytes);
+    ASSERT_TRUE(left != NULL && right != NULL);
+
+    const float d_true = 12.0f;
+    for (uint32_t y = 0u; y < H; ++y) {
+        for (uint32_t x = 0u; x < W; ++x) {
+            set_rgba_gray(left, W, x, y, sample_tex((float)x, (float)y, 23u));
+            set_rgba_gray(right, W, x, y, sample_tex((float)x + d_true, (float)y, 23u));
+        }
+    }
+
+    /* Inject isolated single-pixel sensor impulse speckles in left view. */
+    uint32_t speckle_cnt = 0u;
+    for (uint32_t sy = 24u; sy <= 96u; sy += 16u) {
+        for (uint32_t sx = 32u; sx <= 128u; sx += 16u) {
+            uint8_t impulse = ((speckle_cnt & 1u) == 0u) ? 255u : 0u;
+            set_rgba_gray(left, W, sx, sy, impulse);
+            speckle_cnt++;
+        }
+    }
+
+    BloomStereoConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fx = 180.0f;
+    cfg.fy = 180.0f;
+    cfg.baseline_m = 0.12f;
+    cfg.max_disparity = 32u;
+    cfg.sgm_p1 = 8u;
+    cfg.sgm_p2 = 32u;
+    cfg.lr_max_diff = 1.5f;
+    cfg.min_disparity = 0.5f;
+    cfg.subpixel_enable = true;
+
+    bloom_stereo_init(&g_stereo, &cfg);
+    ASSERT_TRUE(bloom_stereo_sgm_step(&g_stereo, left, right, W, H));
+
+    uint32_t healed = 0u;
+    double max_speckle_err = 0.0;
+    for (uint32_t sy = 24u; sy <= 96u; sy += 16u) {
+        for (uint32_t sx = 32u; sx <= 128u; sx += 16u) {
+            const size_t p = (size_t)sy * (size_t)W + (size_t)sx;
+            float d = g_stereo.disp_map[p];
+            if (d >= 0.0f) {
+                double err = fabs((double)d - (double)d_true);
+                if (err > max_speckle_err) max_speckle_err = err;
+                if (err < 0.6) healed++;
+                ASSERT_TRUE(g_stereo.depth_m[p] > 0.0f);
+            }
+        }
+    }
+    printf("[test_stereo] median_speckle: healed=%u/%u max_err=%.3f px\n",
+           healed, speckle_cnt, max_speckle_err);
+    ASSERT_TRUE(healed == speckle_cnt);
+
+    free(left);
+    free(right);
     return 0;
 }
 
@@ -407,6 +616,9 @@ int main(void) {
     if (test_validation_guards() != 0) return 1;
     if (test_undistort_brown_conrady() != 0) return 1;
     if (test_sgm_subpixel_and_occlusion() != 0) return 1;
+    if (test_native_middlebury_resolutions() != 0) return 1;
+    if (test_8path_diagonal_aggregation() != 0) return 1;
+    if (test_3x3_median_speckle_filter() != 0) return 1;
     if (test_occupancy_grid_and_nav() != 0) return 1;
     printf("ALL STEREO TESTS PASSED!\n");
     return 0;

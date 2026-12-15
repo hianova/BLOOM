@@ -46,6 +46,17 @@ void bloom_surv_init(BloomSurvState *st, const BloomSurvConfig *cfg) {
         st->cfg.num_tripwires = BLOOM_SURV_MAX_TRIPWIRES;
     }
     st->next_track_id = 1u;
+    st->rng_state = 0x9E3779B9u;
+}
+
+static uint32_t surv_xorshift32(uint32_t *state) {
+    uint32_t x = *state;
+    if (x == 0u) x = 0x9E3779B9u;
+    x ^= x << 13u;
+    x ^= x >> 17u;
+    x ^= x << 5u;
+    *state = x;
+    return x;
 }
 
 const char *bloom_surv_alert_str(BloomSurvAlertKind kind) {
@@ -249,24 +260,26 @@ static int32_t surv_segment_cross_dir(float px, float py, float cx, float cy,
     return (cross_prev <= 0.0f && cross_curr > 0.0f) ? +1 : -1;
 }
 
-uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
-                               uint32_t width, uint32_t height) {
+static void surv_downsample_ycbcr(BloomSurvState *st, const uint8_t *rgba,
+                                  uint32_t width, uint32_t height) {
     if (!st || !rgba || width == 0u || height == 0u ||
         width > 8192u || height > 8192u) {
-        return 0u;
+        return;
     }
 
     const uint32_t gw = BLOOM_SURV_GRID_W;
     const uint32_t gh = BLOOM_SURV_GRID_H;
 
-    /* 1. 2x2 area-averaged downsample + 3x3 binomial filter to suppress H.264 noise/jitter. */
+    /* 2x2 area-averaged downsample to BT.601 full-range YCbCr on 160x120 grid. */
     for (uint32_t gy = 0u; gy < gh; ++gy) {
+        if (width == 0u || height == 0u || width > 8192u || height > 8192u) break;
         uint32_t sy0 = (gy * height + (height >> 1u)) / gh;
         if (sy0 >= height) sy0 = height - 1u;
         uint32_t sy1 = (sy0 + 1u < height) ? (sy0 + 1u) : sy0;
         const uint8_t *r0 = rgba + ((size_t)sy0 * (size_t)width * 4u);
         const uint8_t *r1 = rgba + ((size_t)sy1 * (size_t)width * 4u);
         for (uint32_t gx = 0u; gx < gw; ++gx) {
+            if (width == 0u || height == 0u || width > 8192u || height > 8192u) break;
             uint32_t sx0 = (gx * width + (width >> 1u)) / gw;
             if (sx0 >= width) sx0 = width - 1u;
             uint32_t sx1 = (sx0 + 1u < width) ? (sx0 + 1u) : sx0;
@@ -274,74 +287,345 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
             const uint8_t *p01 = r0 + ((size_t)sx1 * 4u);
             const uint8_t *p10 = r1 + ((size_t)sx0 * 4u);
             const uint8_t *p11 = r1 + ((size_t)sx1 * 4u);
-            uint32_t y00 = (77u * (uint32_t)p00[0] + 150u * (uint32_t)p00[1] + 29u * (uint32_t)p00[2]) >> 8u;
-            uint32_t y01 = (77u * (uint32_t)p01[0] + 150u * (uint32_t)p01[1] + 29u * (uint32_t)p01[2]) >> 8u;
-            uint32_t y10 = (77u * (uint32_t)p10[0] + 150u * (uint32_t)p10[1] + 29u * (uint32_t)p10[2]) >> 8u;
-            uint32_t y11 = (77u * (uint32_t)p11[0] + 150u * (uint32_t)p11[1] + 29u * (uint32_t)p11[2]) >> 8u;
-            st->fg_tmp[gy * gw + gx] = (uint8_t)((y00 + y01 + y10 + y11 + 2u) >> 2u);
+
+            int32_t r_avg = ((int32_t)p00[0] + (int32_t)p01[0] + (int32_t)p10[0] + (int32_t)p11[0] + 2) >> 2;
+            int32_t g_avg = ((int32_t)p00[1] + (int32_t)p01[1] + (int32_t)p10[1] + (int32_t)p11[1] + 2) >> 2;
+            int32_t b_avg = ((int32_t)p00[2] + (int32_t)p01[2] + (int32_t)p10[2] + (int32_t)p11[2] + 2) >> 2;
+
+            uint32_t y_u = (uint32_t)(77 * r_avg + 150 * g_avg + 29 * b_avg + 128) >> 8u;
+            if (y_u > 255u) y_u = 255u;
+            /* Bias by +32768 before >> 8 so numerator stays strictly non-negative. */
+            uint32_t cb_u = (uint32_t)(-43 * r_avg - 85 * g_avg + 128 * b_avg + 128 + 32768) >> 8u;
+            if (cb_u > 255u) cb_u = 255u;
+            uint32_t cr_u = (uint32_t)(128 * r_avg - 107 * g_avg - 21 * b_avg + 128 + 32768) >> 8u;
+            if (cr_u > 255u) cr_u = 255u;
+
+            uint32_t gi = gy * gw + gx;
+            st->fg_tmp[gi] = (uint8_t)y_u;
+            st->cb_tmp[gi] = (uint8_t)cb_u;
+            st->cr_tmp[gi] = (uint8_t)cr_u;
         }
     }
 
-    uint32_t large_diff_cnt = 0u;
-    float diff_sum = 0.0f;
+    /* 3x3 binomial spatial filter to suppress compression/chroma block noise. */
     for (uint32_t gy = 0u; gy < gh; ++gy) {
         uint32_t ym = (gy > 0u) ? (gy - 1u) : 0u;
         uint32_t yp = (gy + 1u < gh) ? (gy + 1u) : (gh - 1u);
         for (uint32_t gx = 0u; gx < gw; ++gx) {
             uint32_t xm = (gx > 0u) ? (gx - 1u) : 0u;
             uint32_t xp = (gx + 1u < gw) ? (gx + 1u) : (gw - 1u);
-            uint32_t acc =
-                (uint32_t)st->fg_tmp[ym * gw + xm] + 2u * (uint32_t)st->fg_tmp[ym * gw + gx] + (uint32_t)st->fg_tmp[ym * gw + xp] +
-                2u * (uint32_t)st->fg_tmp[gy * gw + xm] + 4u * (uint32_t)st->fg_tmp[gy * gw + gx] + 2u * (uint32_t)st->fg_tmp[gy * gw + xp] +
-                (uint32_t)st->fg_tmp[yp * gw + xm] + 2u * (uint32_t)st->fg_tmp[yp * gw + gx] + (uint32_t)st->fg_tmp[yp * gw + xp];
-            uint32_t gi = gy * gw + gx;
-            uint8_t ysm = (uint8_t)((acc + 8u) >> 4u);
-            st->luma_cur[gi] = ysm;
+            uint32_t i00 = ym * gw + xm, i01 = ym * gw + gx, i02 = ym * gw + xp;
+            uint32_t i10 = gy * gw + xm, i11 = gy * gw + gx, i12 = gy * gw + xp;
+            uint32_t i20 = yp * gw + xm, i21 = yp * gw + gx, i22 = yp * gw + xp;
+
+            uint32_t ay =
+                (uint32_t)st->fg_tmp[i00] + 2u * (uint32_t)st->fg_tmp[i01] + (uint32_t)st->fg_tmp[i02] +
+                2u * (uint32_t)st->fg_tmp[i10] + 4u * (uint32_t)st->fg_tmp[i11] + 2u * (uint32_t)st->fg_tmp[i12] +
+                (uint32_t)st->fg_tmp[i20] + 2u * (uint32_t)st->fg_tmp[i21] + (uint32_t)st->fg_tmp[i22];
+            uint32_t acb =
+                (uint32_t)st->cb_tmp[i00] + 2u * (uint32_t)st->cb_tmp[i01] + (uint32_t)st->cb_tmp[i02] +
+                2u * (uint32_t)st->cb_tmp[i10] + 4u * (uint32_t)st->cb_tmp[i11] + 2u * (uint32_t)st->cb_tmp[i12] +
+                (uint32_t)st->cb_tmp[i20] + 2u * (uint32_t)st->cb_tmp[i21] + (uint32_t)st->cb_tmp[i22];
+            uint32_t acr =
+                (uint32_t)st->cr_tmp[i00] + 2u * (uint32_t)st->cr_tmp[i01] + (uint32_t)st->cr_tmp[i02] +
+                2u * (uint32_t)st->cr_tmp[i10] + 4u * (uint32_t)st->cr_tmp[i11] + 2u * (uint32_t)st->cr_tmp[i12] +
+                (uint32_t)st->cr_tmp[i20] + 2u * (uint32_t)st->cr_tmp[i21] + (uint32_t)st->cr_tmp[i22];
+
+            uint8_t ysm = (uint8_t)((ay + 8u) >> 4u);
+            uint8_t cbsm = (uint8_t)((acb + 8u) >> 4u);
+            uint8_t crsm = (uint8_t)((acr + 8u) >> 4u);
+
             if (st->frame_idx > 0u) {
-                float d = fabsf((float)ysm - st->bg_mean[gi]);
-                diff_sum += d;
-                if (d > st->cfg.fg_thresh) large_diff_cnt++;
+                int32_t dy = (int32_t)ysm - (int32_t)st->luma_cur[i11];
+                int32_t dcb = (int32_t)cbsm - (int32_t)st->cb_cur[i11];
+                int32_t dcr = (int32_t)crsm - (int32_t)st->cr_cur[i11];
+                if (dy < 0) dy = -dy;
+                if (dcb < 0) dcb = -dcb;
+                if (dcr < 0) dcr = -dcr;
+                if (dy <= 6 && dcb <= 6 && dcr <= 6) {
+                    if (st->fg_static_cnt[i11] < 255u) st->fg_static_cnt[i11]++;
+                } else {
+                    st->fg_static_cnt[i11] = 0u;
+                }
+            } else {
+                st->fg_static_cnt[i11] = 0u;
+            }
+
+            st->luma_cur[i11] = ysm;
+            st->cb_cur[i11] = cbsm;
+            st->cr_cur[i11] = crsm;
+        }
+    }
+}
+
+static void surv_vibe_init_frame0(BloomSurvState *st) {
+    const uint32_t gw = BLOOM_SURV_GRID_W;
+    const uint32_t gh = BLOOM_SURV_GRID_H;
+
+    for (uint32_t gy = 0u; gy < gh; ++gy) {
+        for (uint32_t gx = 0u; gx < gw; ++gx) {
+            uint32_t gi = gy * gw + gx;
+            uint8_t *dst = st->bg_samples + ((size_t)gi * BLOOM_SURV_VIBE_K * 3u);
+            dst[0] = st->luma_cur[gi];
+            dst[1] = st->cb_cur[gi];
+            dst[2] = st->cr_cur[gi];
+
+            for (uint32_t k = 1u; k < BLOOM_SURV_VIBE_K; ++k) {
+                uint32_t r = surv_xorshift32(&st->rng_state);
+                uint32_t rx = r % 5u;
+                uint32_t ry = (r >> 4u) % 5u;
+                uint32_t nx = (gx + rx >= 2u) ? (gx + rx - 2u) : 0u;
+                if (nx >= gw) nx = gw - 1u;
+                uint32_t ny = (gy + ry >= 2u) ? (gy + ry - 2u) : 0u;
+                if (ny >= gh) ny = gh - 1u;
+                uint32_t nbi = ny * gw + nx;
+                dst[k * 3u + 0u] = st->luma_cur[nbi];
+                dst[k * 3u + 1u] = st->cb_cur[nbi];
+                dst[k * 3u + 2u] = st->cr_cur[nbi];
+            }
+            st->fg_mask[gi] = 0u;
+            st->fg_static_cnt[gi] = 0u;
+        }
+    }
+}
+
+static void surv_vibe_seed_pair(BloomSurvState *st, uint32_t gi, uint32_t nbi) {
+    uint8_t *dst = st->bg_samples + ((size_t)gi * BLOOM_SURV_VIBE_K * 3u);
+    uint32_t r = surv_xorshift32(&st->rng_state);
+    uint32_t k0 = r & 7u;
+    uint32_t k1 = (r + 3u) & 7u;
+    uint32_t k2 = (r + 5u) & 7u;
+    uint32_t k3 = (r + 7u) & 7u;
+    dst[k0 * 3u + 0u] = st->luma_cur[gi];
+    dst[k0 * 3u + 1u] = st->cb_cur[gi];
+    dst[k0 * 3u + 2u] = st->cr_cur[gi];
+    dst[k1 * 3u + 0u] = st->luma_cur[gi];
+    dst[k1 * 3u + 1u] = st->cb_cur[gi];
+    dst[k1 * 3u + 2u] = st->cr_cur[gi];
+    dst[k2 * 3u + 0u] = st->luma_cur[nbi];
+    dst[k2 * 3u + 1u] = st->cb_cur[nbi];
+    dst[k2 * 3u + 2u] = st->cr_cur[nbi];
+    dst[k3 * 3u + 0u] = st->luma_cur[nbi];
+    dst[k3 * 3u + 1u] = st->cb_cur[nbi];
+    dst[k3 * 3u + 2u] = st->cr_cur[nbi];
+}
+
+static bool surv_vibe_match_neighbor(const BloomSurvState *st, uint32_t gi, uint32_t nbi) {
+    if (st->fg_mask[nbi] != 0u) return false;
+    int32_t dy = (int32_t)st->luma_cur[gi] - (int32_t)st->luma_cur[nbi];
+    int32_t dcb = (int32_t)st->cb_cur[gi] - (int32_t)st->cb_cur[nbi];
+    int32_t dcr = (int32_t)st->cr_cur[gi] - (int32_t)st->cr_cur[nbi];
+    if (dy < 0) dy = -dy;
+    if (dcb < 0) dcb = -dcb;
+    if (dcr < 0) dcr = -dcr;
+    return (dy <= 8 && dcb <= 6 && dcr <= 6);
+}
+
+static void surv_vibe_update_and_shadow(BloomSurvState *st) {
+    const uint32_t gw = BLOOM_SURV_GRID_W;
+    const uint32_t gh = BLOOM_SURV_GRID_H;
+
+    int32_t r_y = (int32_t)st->cfg.fg_thresh;
+    if (r_y < 6) r_y = 28;
+    if (r_y > 255) r_y = 255;
+    int32_t r_c = (r_y * 65) / 100;
+    if (r_c < 16) r_c = 16;
+
+    uint32_t fg_cnt = 0u;
+    for (uint32_t i = 0u; i < BLOOM_SURV_GRID_PIX; ++i) {
+        const uint8_t *smp = st->bg_samples + ((size_t)i * BLOOM_SURV_VIBE_K * 3u);
+        uint8_t yc = st->luma_cur[i];
+        uint8_t cbc = st->cb_cur[i];
+        uint8_t crc = st->cr_cur[i];
+
+        uint32_t matches = 0u;
+        uint32_t sum_y = 0u;
+        uint32_t sum_cb = 0u;
+        uint32_t sum_cr = 0u;
+
+        for (uint32_t k = 0u; k < BLOOM_SURV_VIBE_K; ++k) {
+            uint8_t sy = smp[k * 3u + 0u];
+            uint8_t scb = smp[k * 3u + 1u];
+            uint8_t scr = smp[k * 3u + 2u];
+            sum_y += (uint32_t)sy;
+            sum_cb += (uint32_t)scb;
+            sum_cr += (uint32_t)scr;
+
+            int32_t dy = (int32_t)yc - (int32_t)sy;
+            int32_t dcb = (int32_t)cbc - (int32_t)scb;
+            int32_t dcr = (int32_t)crc - (int32_t)scr;
+            if (dy < 0) dy = -dy;
+            if (dcb < 0) dcb = -dcb;
+            if (dcr < 0) dcr = -dcr;
+            if (dy <= r_y && dcb <= r_c && dcr <= r_c) {
+                matches++;
+            }
+        }
+
+        if (matches >= 2u) {
+            st->fg_mask[i] = 0u;
+            st->fg_static_cnt[i] = 0u;
+        } else {
+            float y_bg = (float)sum_y * 0.125f;
+            float cb_bg = (float)sum_cb * 0.125f;
+            float cr_bg = (float)sum_cr * 0.125f;
+            bool is_shadow = false;
+            if (y_bg >= 12.0f) {
+                float ratio = (float)yc / y_bg;
+                float dcb_f = fabsf((float)cbc - cb_bg);
+                float dcr_f = fabsf((float)crc - cr_bg);
+                if (ratio >= 0.55f && ratio <= 0.95f && dcb_f <= 12.0f && dcr_f <= 12.0f) {
+                    is_shadow = true;
+                }
+            }
+            if (is_shadow) {
+                /* 2u marks suppressed cast shadow so it does not pollute bg_samples. */
+                st->fg_mask[i] = 2u;
+                st->fg_static_cnt[i] = 0u;
+            } else {
+                st->fg_mask[i] = 1u;
+                fg_cnt++;
             }
         }
     }
 
-    if (st->frame_idx == 0u) {
+    /* Global camera pan / illumination jump: re-lock quickly without full-frame alarm. */
+    if (st->frame_idx > 2u && fg_cnt > (BLOOM_SURV_GRID_PIX * 55u) / 100u) {
         for (uint32_t i = 0u; i < BLOOM_SURV_GRID_PIX; ++i) {
-            st->bg_mean[i] = (float)st->luma_cur[i];
-            st->bg_var[i] = 48.0f;
+            uint8_t *smp = st->bg_samples + ((size_t)i * BLOOM_SURV_VIBE_K * 3u);
+            uint32_t r = surv_xorshift32(&st->rng_state);
+            uint32_t k0 = r & 7u;
+            uint32_t k1 = (r >> 3u) & 7u;
+            smp[k0 * 3u + 0u] = st->luma_cur[i];
+            smp[k0 * 3u + 1u] = st->cb_cur[i];
+            smp[k0 * 3u + 2u] = st->cr_cur[i];
+            smp[k1 * 3u + 0u] = st->luma_cur[i];
+            smp[k1 * 3u + 1u] = st->cb_cur[i];
+            smp[k1 * 3u + 2u] = st->cr_cur[i];
             st->fg_mask[i] = 0u;
+            st->fg_static_cnt[i] = 0u;
         }
+        return;
+    }
+
+    /* Warm-up ghost dissipation (frames 1..16): propagate adjacent continuous background. */
+    if (st->frame_idx >= 1u && st->frame_idx <= 16u) {
+        for (uint32_t pass = 0u; pass < 2u; ++pass) {
+            for (uint32_t gy = 0u; gy < gh; ++gy) {
+                for (uint32_t gx = 0u; gx < gw; ++gx) {
+                    uint32_t gi = gy * gw + gx;
+                    if (st->fg_mask[gi] != 1u) continue;
+                    uint32_t hit_nb = gi;
+                    if (gx > 0u && surv_vibe_match_neighbor(st, gi, gi - 1u)) hit_nb = gi - 1u;
+                    else if (gx + 1u < gw && surv_vibe_match_neighbor(st, gi, gi + 1u)) hit_nb = gi + 1u;
+                    else if (gy > 0u && surv_vibe_match_neighbor(st, gi, gi - gw)) hit_nb = gi - gw;
+                    else if (gy + 1u < gh && surv_vibe_match_neighbor(st, gi, gi + gw)) hit_nb = gi + gw;
+                    if (hit_nb != gi) {
+                        st->fg_mask[gi] = 0u;
+                        if (st->fg_static_cnt[gi] >= 5u) {
+                            surv_vibe_seed_pair(st, gi, hit_nb);
+                            st->fg_static_cnt[gi] = 0u;
+                        }
+                    }
+                }
+            }
+            for (uint32_t gy_rev = gh; gy_rev > 0u; --gy_rev) {
+                uint32_t gy = gy_rev - 1u;
+                for (uint32_t gx_rev = gw; gx_rev > 0u; --gx_rev) {
+                    uint32_t gx = gx_rev - 1u;
+                    uint32_t gi = gy * gw + gx;
+                    if (st->fg_mask[gi] != 1u) continue;
+                    uint32_t hit_nb = gi;
+                    if (gx + 1u < gw && surv_vibe_match_neighbor(st, gi, gi + 1u)) hit_nb = gi + 1u;
+                    else if (gx > 0u && surv_vibe_match_neighbor(st, gi, gi - 1u)) hit_nb = gi - 1u;
+                    else if (gy + 1u < gh && surv_vibe_match_neighbor(st, gi, gi + gw)) hit_nb = gi + gw;
+                    else if (gy > 0u && surv_vibe_match_neighbor(st, gi, gi - gw)) hit_nb = gi - gw;
+                    if (hit_nb != gi) {
+                        st->fg_mask[gi] = 0u;
+                        if (st->fg_static_cnt[gi] >= 5u) {
+                            surv_vibe_seed_pair(st, gi, hit_nb);
+                            st->fg_static_cnt[gi] = 0u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Warm-up isolated-color static ghost fallback (frames <= 20). */
+    if (st->frame_idx <= 20u) {
+        for (uint32_t i = 0u; i < BLOOM_SURV_GRID_PIX; ++i) {
+            if (st->fg_mask[i] == 1u && st->fg_static_cnt[i] >= 10u) {
+                uint8_t *smp = st->bg_samples + ((size_t)i * BLOOM_SURV_VIBE_K * 3u);
+                uint32_t k = surv_xorshift32(&st->rng_state) & 7u;
+                smp[k * 3u + 0u] = st->luma_cur[i];
+                smp[k * 3u + 1u] = st->cb_cur[i];
+                smp[k * 3u + 2u] = st->cr_cur[i];
+            }
+        }
+    }
+
+    /* Conservative stochastic ViBe update (1/16) + 4-neighbor spatial diffusion. */
+    const uint32_t sub_mask = 15u;
+    for (uint32_t gy = 0u; gy < gh; ++gy) {
+        for (uint32_t gx = 0u; gx < gw; ++gx) {
+            uint32_t gi = gy * gw + gx;
+            if (st->fg_mask[gi] != 0u) continue;
+
+            uint8_t yc = st->luma_cur[gi];
+            uint8_t cbc = st->cb_cur[gi];
+            uint8_t crc = st->cr_cur[gi];
+
+            uint32_t r = surv_xorshift32(&st->rng_state);
+            if ((r & sub_mask) == 0u) {
+                uint32_t k = (r >> 4u) & 7u;
+                uint8_t *smp = st->bg_samples + ((size_t)gi * BLOOM_SURV_VIBE_K * 3u);
+                smp[k * 3u + 0u] = yc;
+                smp[k * 3u + 1u] = cbc;
+                smp[k * 3u + 2u] = crc;
+            }
+
+            uint32_t r2 = surv_xorshift32(&st->rng_state);
+            if ((r2 & sub_mask) == 0u) {
+                uint32_t dir = (r2 >> 4u) & 3u;
+                uint32_t nbx = gx;
+                uint32_t nby = gy;
+                if (dir == 0u && gx > 0u) nbx = gx - 1u;
+                else if (dir == 1u && gx + 1u < gw) nbx = gx + 1u;
+                else if (dir == 2u && gy > 0u) nby = gy - 1u;
+                else if (dir == 3u && gy + 1u < gh) nby = gy + 1u;
+                uint32_t nbi = nby * gw + nbx;
+                uint32_t k2 = (r2 >> 6u) & 7u;
+                uint8_t *nsmp = st->bg_samples + ((size_t)nbi * BLOOM_SURV_VIBE_K * 3u);
+                nsmp[k2 * 3u + 0u] = yc;
+                nsmp[k2 * 3u + 1u] = cbc;
+                nsmp[k2 * 3u + 2u] = crc;
+            }
+        }
+    }
+
+    for (uint32_t i = 0u; i < BLOOM_SURV_GRID_PIX; ++i) {
+        if (st->fg_mask[i] == 2u) st->fg_mask[i] = 0u;
+    }
+}
+
+uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
+                               uint32_t width, uint32_t height) {
+    if (!st || !rgba || width == 0u || height == 0u ||
+        width > 8192u || height > 8192u) {
+        return 0u;
+    }
+
+    /* 1. 2x2 downsample + 3x3 binomial filter -> YCbCr, then K=8 ViBe + cast-shadow check. */
+    surv_downsample_ycbcr(st, rgba, width, height);
+
+    if (st->frame_idx == 0u) {
+        surv_vibe_init_frame0(st);
         st->frame_idx = 1u;
         return 0u;
     }
 
-    /* Fast re-adaptation during sudden global camera pan / illumination jump + adaptive floor. */
-    float mean_diff = diff_sum / (float)BLOOM_SURV_GRID_PIX;
-    bool global_pan = (large_diff_cnt > (BLOOM_SURV_GRID_PIX * 35u) / 100u);
-    float alpha = global_pan ? 0.35f : st->cfg.bg_alpha;
-    float adaptive_floor = mean_diff * 2.1f + 12.0f;
-
-    for (uint32_t i = 0u; i < BLOOM_SURV_GRID_PIX; ++i) {
-        float y = (float)st->luma_cur[i];
-        float diff = y - st->bg_mean[i];
-        float std_dev = sqrtf(st->bg_var[i] > 1.0f ? st->bg_var[i] : 1.0f);
-        float thresh = 3.0f * std_dev;
-        if (thresh < st->cfg.fg_thresh) thresh = st->cfg.fg_thresh;
-        if (thresh < adaptive_floor) thresh = adaptive_floor;
-
-        if (fabsf(diff) > thresh && !global_pan) {
-            st->fg_mask[i] = 1u;
-            /* Slowly fold persistent foreground into bg only at tiny rate to recover static shadows. */
-            st->bg_mean[i] += 0.15f * alpha * diff;
-        } else {
-            st->fg_mask[i] = 0u;
-            st->bg_mean[i] += alpha * diff;
-            float v_up = diff * diff - st->bg_var[i];
-            st->bg_var[i] += alpha * v_up;
-            if (st->bg_var[i] < 36.0f) st->bg_var[i] = 36.0f;
-            if (st->bg_var[i] > 2500.0f) st->bg_var[i] = 2500.0f;
-        }
-    }
+    surv_vibe_update_and_shadow(st);
 
     /* 2. Morphological open+close & connected-component blob extraction. */
     surv_morph_open_close(st);

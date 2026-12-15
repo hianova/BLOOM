@@ -13,7 +13,8 @@ extern "C" {
  * Classic Tactical Multi-Object Surveillance, Kalman Tracker & Perimeter Analytics.
  *
  * Pure C17, freestanding-safe (0 malloc/free, 0 stdio, 0 external coupling):
- *   - 160x120 Adaptive Running-Gaussian Background + Morphology + 4-Connected Blobs
+ *   - 160x120 K=8 ViBe YCbCr Multi-Modal Background + Chromaticity Cast-Shadow Suppression
+ *   - Morphology + 4-Connected Blobs
  *   - 2D Constant-Velocity Kalman Filter + Hungarian-style Greedy IoU/Dist Association
  *   - B4_BOT Temporal Occlusion Coasting (preserves persistent track IDs across dropouts)
  *   - Tactical Analytics: Perimeter Intrusion, Loitering Dwell, Abandoned Object,
@@ -23,6 +24,8 @@ extern "C" {
 #define BLOOM_SURV_GRID_W        160u
 #define BLOOM_SURV_GRID_H        120u
 #define BLOOM_SURV_GRID_PIX      (BLOOM_SURV_GRID_W * BLOOM_SURV_GRID_H)
+#define BLOOM_SURV_VIBE_K        8u
+#define BLOOM_SURV_VIBE_SAMPLES  (BLOOM_SURV_GRID_PIX * BLOOM_SURV_VIBE_K * 3u)
 #define BLOOM_SURV_MAX_BLOBS     32u
 #define BLOOM_SURV_MAX_TRACKS    16u
 #define BLOOM_SURV_TRAIL_LEN     16u
@@ -123,9 +126,14 @@ typedef struct {
     uint32_t        num_alerts;
     BloomSurvAlert  alerts[BLOOM_SURV_MAX_ALERTS];
     BloomSurvTrack  tracks[BLOOM_SURV_MAX_TRACKS];
-    float           bg_mean[BLOOM_SURV_GRID_PIX];
-    float           bg_var[BLOOM_SURV_GRID_PIX];
+    uint32_t        rng_state;
+    uint8_t         bg_samples[BLOOM_SURV_VIBE_SAMPLES]; /**< K=8 YCbCr samples per cell. */
     uint8_t         luma_cur[BLOOM_SURV_GRID_PIX];
+    uint8_t         cb_cur[BLOOM_SURV_GRID_PIX];
+    uint8_t         cr_cur[BLOOM_SURV_GRID_PIX];
+    uint8_t         cb_tmp[BLOOM_SURV_GRID_PIX];
+    uint8_t         cr_tmp[BLOOM_SURV_GRID_PIX];
+    uint8_t         fg_static_cnt[BLOOM_SURV_GRID_PIX];
     uint8_t         fg_mask[BLOOM_SURV_GRID_PIX];
     uint8_t         fg_tmp[BLOOM_SURV_GRID_PIX];
     uint16_t        labels[BLOOM_SURV_GRID_PIX];

@@ -184,6 +184,67 @@ int main(void) {
     ASSERT_TRUE(g_st.total_alerts == 0u);
     printf("[PASS] Transient 1-frame noise rejection verified (confirmed=0 alerts=0)\n");
 
+    /* Test 5a: YCbCr chromaticity cast-shadow suppression */
+    BloomSurvConfig scfg = {0};
+    scfg.fps = 30.0f;
+    scfg.fg_thresh = 28.0f;
+    scfg.min_blob_pixels = 16u;
+    scfg.min_confirm_hits = 3u;
+    bloom_surv_init(&g_st, &scfg);
+
+    /* Bright neutral ground (~183 luma) so 0.70x shadow (~128 luma) exceeds fg_thresh=28. */
+    for (size_t i = 0u; i < (size_t)W * (size_t)H; ++i) {
+        frame[i * 4u + 0u] = 180u;
+        frame[i * 4u + 1u] = 184u;
+        frame[i * 4u + 2u] = 188u;
+        frame[i * 4u + 3u] = 255u;
+    }
+    ASSERT_TRUE(bloom_surv_step_rgba8(&g_st, frame, W, H) == 0u);
+    for (uint32_t f = 1u; f <= 15u; ++f) {
+        for (size_t i = 0u; i < (size_t)W * (size_t)H; ++i) {
+            frame[i * 4u + 0u] = 180u;
+            frame[i * 4u + 1u] = 184u;
+            frame[i * 4u + 2u] = 188u;
+            frame[i * 4u + 3u] = 255u;
+        }
+        draw_target_box(frame, W, H, 0.45f + 0.01f * (float)f, 0.50f, 0.08f, 0.10f,
+                        126u, 129u, 132u);
+        uint32_t c_shadow = bloom_surv_step_rgba8(&g_st, frame, W, H);
+        ASSERT_TRUE(c_shadow == 0u);
+    }
+    ASSERT_TRUE(g_st.active_tracks == 0u && g_st.total_alerts == 0u);
+    printf("[PASS] Cast-shadow suppression verified (0 false tracks on 0.70x chroma-neutral shadow)\n");
+
+    /* Test 5b: Frame-0 moving object ghost dissipation */
+    BloomSurvConfig gcfg = {0};
+    gcfg.fps = 20.0f;
+    gcfg.fg_thresh = 24.0f;
+    gcfg.max_coast_frames = 8u;
+    gcfg.min_blob_pixels = 8u;
+    gcfg.min_confirm_hits = 3u;
+    bloom_surv_init(&g_st, &gcfg);
+
+    fill_scene_bg(frame, W, H);
+    draw_target_box(frame, W, H, 0.22f, 0.45f, 0.055f, 0.075f, 235u, 95u, 75u);
+    ASSERT_TRUE(bloom_surv_step_rgba8(&g_st, frame, W, H) == 0u);
+
+    for (uint32_t f = 1u; f <= 25u; ++f) {
+        fill_scene_bg(frame, W, H);
+        float mx = 0.22f + 0.025f * (float)f;
+        draw_target_box(frame, W, H, mx, 0.45f, 0.055f, 0.075f, 235u, 95u, 75u);
+        uint32_t cnt = bloom_surv_step_rgba8(&g_st, frame, W, H);
+        if (f >= 6u) {
+            ASSERT_TRUE(cnt == 1u);
+            const BloomSurvTrack *tm = find_track_near(&g_st, mx, 0.45f);
+            ASSERT_TRUE(tm != NULL && fabsf(tm->cx - mx) < 0.06f);
+            if (f >= 10u) {
+                const BloomSurvTrack *tghost = find_track_near(&g_st, 0.22f, 0.45f);
+                ASSERT_TRUE(tghost == tm && hypotf(tghost->cx - 0.22f, tghost->cy - 0.45f) > 0.12f);
+            }
+        }
+    }
+    printf("[PASS] Frame-0 moving object ghost dissipation verified (active=1, zero ghost box)\n");
+
     free(frame);
     return 0;
 }

@@ -15,14 +15,15 @@ extern "C" {
  * Pure C17, freestanding wasm32-safe (0 malloc/free, 0 stdio, 0 external coupling):
  *   - Brown-Conrady radial (k1, k2, k3) & tangential (p1, p2) lens undistortion
  *     with bilinear interpolation
- *   - 5x5 Census Transform + Hamming matching cost + 4-path Semi-Global Matching (SGM)
- *     with left-right consistency check & quadratic sub-pixel disparity refinement
+ *   - 5x5 Census Transform + Hamming matching cost + 8-path Semi-Global Matching (SGM)
+ *     with left-right consistency check, 3x3 valid-neighbor median filter, and
+ *     quadratic sub-pixel disparity refinement
  *   - 2.5D Free-Space / Obstacle Occupancy Grid projection + nearest-obstacle distance
  *     & safe-corridor steering output
  */
 
-#define BLOOM_STEREO_MAX_W     320u
-#define BLOOM_STEREO_MAX_H     240u
+#define BLOOM_STEREO_MAX_W     480u
+#define BLOOM_STEREO_MAX_H     384u
 #define BLOOM_STEREO_MAX_PIX   (BLOOM_STEREO_MAX_W * BLOOM_STEREO_MAX_H)
 #define BLOOM_STEREO_MAX_DISP  64u
 
@@ -146,7 +147,8 @@ bool bloom_cam_undistort_rgba8(const uint8_t *src_rgba, uint8_t *dst_rgba,
 void bloom_stereo_init(BloomStereoState *st, const BloomStereoConfig *cfg);
 
 /**
- * Compute deterministic 5x5 Census + Hamming + 4-path SGM disparity & metric depth
+ * Compute deterministic 5x5 Census + Hamming + 8-path SGM disparity & metric depth
+ * (with left-right consistency check and 3x3 valid-neighbor median filter)
  * from a rectified RGBA8 stereo pair.
  * If width > BLOOM_STEREO_MAX_W or height > BLOOM_STEREO_MAX_H, inputs are
  * downsampled cleanly into st->work_w x st->work_h and disparity is scaled back
