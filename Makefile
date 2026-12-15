@@ -14,7 +14,7 @@ FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework 
 BUILD_DIR = build
 LEAN_DIR = $(BUILD_DIR)/lean
 LEAN_MOD = $(LEAN_DIR)/BloomInvariants.olean
-CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o $(BUILD_DIR)/bloom_analyze.o $(BUILD_DIR)/bloom_spatial_qr.o $(BUILD_DIR)/bloom_surveil.o $(BUILD_DIR)/bloom_flow_track.o $(BUILD_DIR)/bloom_aoi.o $(BUILD_DIR)/bloom_stereo.o $(BUILD_DIR)/bloom_noneuclid.o $(BUILD_DIR)/bloom_spacetime4d.o
+CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o $(BUILD_DIR)/bloom_analyze.o $(BUILD_DIR)/bloom_spatial_qr.o $(BUILD_DIR)/bloom_surveil.o $(BUILD_DIR)/bloom_flow_track.o $(BUILD_DIR)/bloom_aoi.o $(BUILD_DIR)/bloom_stereo.o $(BUILD_DIR)/bloom_extreme_vision.o $(BUILD_DIR)/bloom_noneuclid.o $(BUILD_DIR)/bloom_spacetime4d.o
 MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o $(BUILD_DIR)/bloom_script_mac.o $(BUILD_DIR)/bloom_ar_mac.o $(BUILD_DIR)/bloom_noneuclid_mac.o
 EMBED_HDR = $(BUILD_DIR)/bloom_embedded_shaders.h
 LIB_BLOOM = $(BUILD_DIR)/libbloom.a
@@ -38,18 +38,19 @@ BIN_STEREO_TEST = $(BUILD_DIR)/test_stereo
 BIN_NE_TEST = $(BUILD_DIR)/test_noneuclid
 BIN_NE_VRS_TEST = $(BUILD_DIR)/test_noneuclid_vrs
 BIN_ST4_TEST = $(BUILD_DIR)/test_spacetime4d
+BIN_EXT_TEST = $(BUILD_DIR)/test_extreme_vision
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
 BIN_PEANUT_SWAP = $(BUILD_DIR)/peanut_gb_bloom_swap
 BIN_A2UI_SWAP = $(BUILD_DIR)/a2ui_bloom_swap
 WASM_CORE = $(BUILD_DIR)/bloom_core.wasm
-WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/bloom_scene.c src/bloom_camera.c src/bloom_mesh_builder.c src/bloom_ui_kit.c src/bloom_gesture.c src/bloom_spatial_qr.c src/bloom_surveil.c src/bloom_flow_track.c src/bloom_aoi.c src/bloom_stereo.c src/bloom_noneuclid.c src/bloom_spacetime4d.c
+WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/bloom_scene.c src/bloom_camera.c src/bloom_mesh_builder.c src/bloom_ui_kit.c src/bloom_gesture.c src/bloom_spatial_qr.c src/bloom_surveil.c src/bloom_flow_track.c src/bloom_aoi.c src/bloom_stereo.c src/bloom_extreme_vision.c src/bloom_noneuclid.c src/bloom_spacetime4d.c
 WASM_INCS = -DBLOOM_WASM_FREESTANDING -Iweb/wasm_sysroot -Iinclude
 WASM_FLAGS = --target=wasm32 -O3 -std=c17 -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror $(WASM_INCS) -Wl,--no-entry -Wl,--export-all -Wl,-z,stack-size=65536
 
-.PHONY: all lib cli wasm gate-wgpu test test-core test-sqr test-surveil test-flow-track test-aoi test-stereo test-noneuclid test-noneuclid-vrs test-spacetime4d test-cv gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
+.PHONY: all lib cli wasm gate-wgpu test test-core test-sqr test-surveil test-flow-track test-aoi test-stereo test-extreme-vision test-noneuclid test-noneuclid-vrs test-spacetime4d test-cv gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_SQR_TEST) $(BIN_SURV_TEST) $(BIN_FLOW_TRACK_TEST) $(BIN_AOI_TEST) $(BIN_STEREO_TEST) $(BIN_NE_TEST) $(BIN_NE_VRS_TEST) $(BIN_ST4_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
+all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_SQR_TEST) $(BIN_SURV_TEST) $(BIN_FLOW_TRACK_TEST) $(BIN_AOI_TEST) $(BIN_STEREO_TEST) $(BIN_EXT_TEST) $(BIN_NE_TEST) $(BIN_NE_VRS_TEST) $(BIN_ST4_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
@@ -143,6 +144,10 @@ $(BUILD_DIR)/bloom_stereo.o: src/bloom_stereo.c include/bloom_stereo.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/bloom_extreme_vision.o: src/bloom_extreme_vision.c include/bloom_extreme_vision.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/bloom_noneuclid.o: src/bloom_noneuclid.c include/bloom_noneuclid.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -202,6 +207,10 @@ $(BIN_AOI_TEST): tests/test_aoi.c $(BUILD_DIR)/bloom_aoi.o include/bloom_aoi.h M
 $(BIN_STEREO_TEST): tests/test_stereo.c $(BUILD_DIR)/bloom_stereo.o include/bloom_stereo.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_stereo.c $(BUILD_DIR)/bloom_stereo.o -lm -o $@
+
+$(BIN_EXT_TEST): tests/test_extreme_vision.c $(BUILD_DIR)/bloom_extreme_vision.o include/bloom_extreme_vision.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_extreme_vision.c $(BUILD_DIR)/bloom_extreme_vision.o -lm -o $@
 
 $(BIN_NE_TEST): tests/test_noneuclid.c $(BUILD_DIR)/bloom_noneuclid.o include/bloom_noneuclid.h Makefile
 	@mkdir -p $(BUILD_DIR)
@@ -283,6 +292,9 @@ test-aoi: $(BIN_AOI_TEST)
 test-stereo: $(BIN_STEREO_TEST)
 	$(BIN_STEREO_TEST)
 
+test-extreme-vision: $(BIN_EXT_TEST)
+	$(BIN_EXT_TEST)
+
 test-noneuclid: $(BIN_NE_TEST)
 	$(BIN_NE_TEST)
 
@@ -292,7 +304,7 @@ test-noneuclid-vrs: $(BIN_NE_VRS_TEST)
 test-spacetime4d: $(BIN_ST4_TEST)
 	$(BIN_ST4_TEST)
 
-test-cv: test-sqr test-surveil test-flow-track test-aoi test-stereo test-noneuclid test-spacetime4d
+test-cv: test-sqr test-surveil test-flow-track test-aoi test-stereo test-extreme-vision test-noneuclid test-spacetime4d
 
 test: all
 	@mkdir -p $(BUILD_DIR)
