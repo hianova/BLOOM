@@ -3,6 +3,7 @@
 
 #include "bloom_surveil.h"
 #include "bloom_flow_track.h"
+#include "bloom_stereo.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -50,7 +51,8 @@ typedef struct {
 typedef struct {
     float    x;          /**< Normalized image/world X [0..1]. */
     float    y;          /**< Normalized image/world Y [0..1] (0=top, 1=bottom). */
-    float    z;          /**< Estimated relative depth [0..1] (0=near, 1=far). */
+    float    z;          /**< Normalized relative depth [0..1] (0=near, 1=far). */
+    float    z_m;        /**< Metric stereo depth in meters (0.0 when monocular-only). */
     float    t;          /**< Normalized timestamp [0..1]. */
     uint32_t track_id;
     uint32_t alert_mask;
@@ -102,6 +104,15 @@ float bloom_st4_estimate_z(float box_w, float box_h);
 /** Push one surveillance frame of active/coasting tracks into the 4D volume. */
 uint32_t bloom_st4_push_surv_frame(BloomSt4Volume *vol, const BloomSurvState *surv,
                                    float t_norm);
+
+/**
+ * Push one surveillance frame fused with live Stereo SGM metric depth (`sgm->depth_m`),
+ * sampling median valid depth inside the central 60% of each bounding box.
+ */
+uint32_t bloom_st4_push_surv_stereo_frame(BloomSt4Volume *vol,
+                                          const BloomSurvState *surv,
+                                          const BloomStereoState *sgm,
+                                          float max_depth_m, float t_norm);
 
 /** Push dense KLT corner trajectories from a frame as 4D worldline fibers. */
 uint32_t bloom_st4_push_klt_frame(BloomSt4Volume *vol, const BloomKltState *klt,

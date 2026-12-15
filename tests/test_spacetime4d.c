@@ -104,6 +104,84 @@ int main(void) {
     printf("ALL 4D SPACETIME SURVEIL TESTS PASSED! (samples=%u fibers=%u slices=%u hits=%u cpa=%u lum=%llu)\n",
            vol->num_samples, vol->num_fibers, vol->num_slices, nh, nc, (unsigned long long)lum_sum);
 
+    /* Metric Stereo SGM Depth Fusion Test: foreground textured box at d=20 px (fx=150, B=0.20 m -> Z=1.50 m) */
+    const uint32_t sw = 160u, sh = 120u;
+    uint8_t *left_r = (uint8_t *)calloc((size_t)sw * sh * 4u, 1u);
+    uint8_t *right_r = (uint8_t *)calloc((size_t)sw * sh * 4u, 1u);
+    BloomStereoState *sgm = (BloomStereoState *)calloc(1u, sizeof(BloomStereoState));
+    BloomSurvState *surv_s = (BloomSurvState *)calloc(1u, sizeof(BloomSurvState));
+    BloomSt4Volume *vol_s = (BloomSt4Volume *)calloc(1u, sizeof(BloomSt4Volume));
+    assert(left_r && right_r && sgm && surv_s && vol_s);
+
+    BloomStereoConfig scfg;
+    memset(&scfg, 0, sizeof(scfg));
+    scfg.fx = 150.0f;
+    scfg.fy = 150.0f;
+    scfg.baseline_m = 0.20f;
+    scfg.max_disparity = 48u;
+    scfg.sgm_p1 = 8u;
+    scfg.sgm_p2 = 32u;
+    scfg.lr_max_diff = 1.5f;
+    scfg.min_disparity = 1.0f;
+    scfg.subpixel_enable = true;
+    bloom_stereo_init(sgm, &scfg);
+
+    BloomSurvConfig surv_cfg;
+    memset(&surv_cfg, 0, sizeof(surv_cfg));
+    surv_cfg.fps = 30.0f;
+    surv_cfg.bg_alpha = 0.05f;
+    surv_cfg.fg_thresh = 18.0f;
+    surv_cfg.max_coast_frames = 4u;
+    surv_cfg.min_blob_pixels = 8u;
+    bloom_surv_init(surv_s, &surv_cfg);
+    bloom_st4_init(vol_s);
+
+    for (uint32_t f = 0u; f < 6u; ++f) {
+        /* Dark calm background on bg frames (f < 2), textured foreground block at d=20 for f >= 2 */
+        for (uint32_t y = 0u; y < sh; ++y) {
+            for (uint32_t x = 0u; x < sw; ++x) {
+                uint8_t bg_v = (uint8_t)(28u + (((x * 13u + y * 29u) ^ (x >> 1u)) & 15u));
+                size_t lp = ((size_t)y * sw + x) * 4u;
+                left_r[lp] = left_r[lp + 1u] = left_r[lp + 2u] = bg_v;
+                left_r[lp + 3u] = 255u;
+                uint32_t rx = (x >= 7u) ? (x - 7u) : 0u; /* ~4.3m bg */
+                uint8_t bg_rv = (uint8_t)(28u + (((rx * 13u + y * 29u) ^ (rx >> 1u)) & 15u));
+                right_r[lp] = right_r[lp + 1u] = right_r[lp + 2u] = bg_rv;
+                right_r[lp + 3u] = 255u;
+            }
+        }
+        if (f >= 2u) {
+            uint32_t bx0 = 56u + (f - 2u) * 8u, bx1 = bx0 + 36u;
+            uint32_t by0 = 36u, by1 = 84u;
+            for (uint32_t y = by0; y < by1; ++y) {
+                for (uint32_t x = bx0; x < bx1; ++x) {
+                    uint8_t fg_v = (uint8_t)(165u + ((x * 37u + y * 53u) & 63u));
+                    size_t lp = ((size_t)y * sw + x) * 4u;
+                    left_r[lp] = left_r[lp + 1u] = left_r[lp + 2u] = fg_v;
+                    if (x >= 20u) {
+                        size_t rp = ((size_t)y * sw + (x - 20u)) * 4u;
+                        right_r[rp] = right_r[rp + 1u] = right_r[rp + 2u] = fg_v;
+                        right_r[rp + 3u] = 255u;
+                    }
+                }
+            }
+        }
+        (void)bloom_surv_step_rgba8(surv_s, left_r, sw, sh);
+        if (f == 5u) {
+            assert(bloom_stereo_sgm_step(sgm, left_r, right_r, sw, sh));
+            uint32_t n_st = bloom_st4_push_surv_stereo_frame(vol_s, surv_s, sgm, 6.0f, 1.0f);
+            assert(n_st >= 1u);
+            assert(fabsf(vol_s->samples[0].z_m - 1.50f) <= 0.25f);
+            printf("[PASS] Stereo SGM Metric 4D Fusion: track_z_m=%.3f m (true=1.500 m)\n",
+                   vol_s->samples[0].z_m);
+        }
+    }
+
+    free(vol_s);
+    free(surv_s);
+    free(sgm);
+    free(right_r);
+    free(left_r);
     free(pip);
     free(gray);
     free(klt);

@@ -145,6 +145,80 @@ uint32_t bloom_st4_push_surv_frame(BloomSt4Volume *vol, const BloomSurvState *su
         s->x = st4_clampf(tr->cx, 0.0f, 1.0f);
         s->y = st4_clampf(tr->cy, 0.0f, 1.0f);
         s->z = bloom_st4_estimate_z(tr->w, tr->h);
+        s->z_m = 0.0f;
+        s->t = st4_clampf(t_norm, 0.0f, 1.0f);
+        s->track_id = tr->track_id;
+        s->alert_mask = tr->alert_mask;
+        s->occluded = tr->occluded ? 1u : 0u;
+        added++;
+    }
+    return added;
+}
+
+uint32_t bloom_st4_push_surv_stereo_frame(BloomSt4Volume *vol,
+                                          const BloomSurvState *surv,
+                                          const BloomStereoState *sgm,
+                                          float max_depth_m, float t_norm) {
+    if (!vol || !surv) return 0u;
+    if (!sgm || sgm->work_w == 0u || sgm->work_h == 0u ||
+        sgm->work_w > BLOOM_STEREO_MAX_W || sgm->work_h > BLOOM_STEREO_MAX_H) {
+        return bloom_st4_push_surv_frame(vol, surv, t_norm);
+    }
+    float max_d = (max_depth_m > 0.25f) ? max_depth_m : 6.4f;
+    const uint32_t sw = sgm->work_w;
+    const uint32_t sh = sgm->work_h;
+    uint32_t added = 0u;
+
+    for (uint32_t i = 0u; i < BLOOM_SURV_MAX_TRACKS; ++i) {
+        const BloomSurvTrack *tr = &surv->tracks[i];
+        if (!tr->active) continue;
+        if (vol->num_samples >= BLOOM_ST4_MAX_SAMPLES) break;
+
+        float x0f = st4_clampf(tr->cx - 0.30f * tr->w, 0.0f, 1.0f);
+        float x1f = st4_clampf(tr->cx + 0.30f * tr->w, x0f, 1.0f);
+        float y0f = st4_clampf(tr->cy - 0.30f * tr->h, 0.0f, 1.0f);
+        float y1f = st4_clampf(tr->cy + 0.30f * tr->h, y0f, 1.0f);
+
+        float zbuf[64];
+        uint32_t zcnt = 0u;
+        for (uint32_t sy_i = 0u; sy_i < 8u; ++sy_i) {
+            float fy = y0f + ((float)sy_i + 0.5f) * (y1f - y0f) / 8.0f;
+            uint32_t py = (uint32_t)(fy * (float)(sh - 1u) + 0.5f);
+            if (py >= sh) py = sh - 1u;
+            for (uint32_t sx_i = 0u; sx_i < 8u; ++sx_i) {
+                float fx = x0f + ((float)sx_i + 0.5f) * (x1f - x0f) / 8.0f;
+                uint32_t px = (uint32_t)(fx * (float)(sw - 1u) + 0.5f);
+                if (px >= sw) px = sw - 1u;
+                size_t idx = (size_t)py * (size_t)sw + (size_t)px;
+                if (idx < BLOOM_STEREO_MAX_PIX) {
+                    float dm = sgm->depth_m[idx];
+                    if (dm > 0.05f && dm <= max_d * 2.0f && zcnt < 64u) {
+                        zbuf[zcnt++] = dm;
+                    }
+                }
+            }
+        }
+
+        BloomSt4Sample *s = &vol->samples[vol->num_samples++];
+        s->x = st4_clampf(tr->cx, 0.0f, 1.0f);
+        s->y = st4_clampf(tr->cy, 0.0f, 1.0f);
+        if (zcnt > 0u) {
+            for (uint32_t a = 1u; a < zcnt; ++a) {
+                float key = zbuf[a];
+                uint32_t b = a;
+                while (b > 0u && zbuf[b - 1u] > key) {
+                    zbuf[b] = zbuf[b - 1u];
+                    --b;
+                }
+                zbuf[b] = key;
+            }
+            float med_z = zbuf[zcnt >> 1u];
+            s->z_m = med_z;
+            s->z = st4_clampf(med_z / max_d, 0.05f, 0.95f);
+        } else {
+            s->z_m = 0.0f;
+            s->z = bloom_st4_estimate_z(tr->w, tr->h);
+        }
         s->t = st4_clampf(t_norm, 0.0f, 1.0f);
         s->track_id = tr->track_id;
         s->alert_mask = tr->alert_mask;

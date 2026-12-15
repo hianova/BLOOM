@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BLOOM Non-Euclidean WebGPU &amp; 4D CV Lab</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0e1626;
+      --border: #1e2d4a;
+      --cyan: #38d0ff;
+      --amber: #ffb84d;
+      --text: #e6eefc;
+      --muted: #8ea3c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #0f1930, var(--bg));
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 15, 28, 0.9);
+    }
+    header h1 {
+      margin: 0;
+      font-size: 17px;
+      letter-spacing: 0.4px;
+      color: var(--cyan);
+    }
+    .tabs {
+      display: flex;
+      gap: 10px;
+    }
+    .tab-btn {
+      padding: 7px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .tab-btn.active {
+      border-color: var(--cyan);
+      color: var(--text);
+      background: rgba(56, 208, 255, 0.14);
+    }
+    main {
+      max-width: 1220px;
+      margin: 18px auto;
+      padding: 0 20px 28px;
+    }
+    .panel {
+      display: none;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .panel.active { display: block; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    select, button {
+      padding: 7px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #132038;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.primary {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      background: #04070e;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    .card {
+      background: #0a101d;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .card b { color: var(--amber); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>BLOOM Non-Euclidean WebGPU &amp; Deterministic WASM CV Lab</h1>
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="ne">S³ / H³ WebGPU</button>
+      <button class="tab-btn" data-tab="cv">4D Spacetime + AOI + MOSSE WASM</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="tab-ne" class="panel active">
+      <div class="controls">
+        <label>Manifold Mode:
+          <select id="ne-mode">
+            <option value="2">Showcase (S³ -&gt; H³ Morph)</option>
+            <option value="0">S³ Closed Hypersphere (Clifford Torus)</option>
+            <option value="1">H³ Hyperbolic {4,3,5} Honeycomb</option>
+          </select>
+        </label>
+        <button id="ne-toggle" class="primary">Pause</button>
+        <span id="ne-status" style="color:var(--muted);font-size:13px;">Initializing WebGPU + WASM...</span>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="ne-canvas" width="960" height="540"></canvas>
+      </div>
+    </section>
+
+    <section id="tab-cv" class="panel">
+      <div class="controls">
+        <button id="cv-reset" class="primary">Reset 4D Fiber Run</button>
+        <button id="cv-pause">Pause</button>
+        <span id="cv-status" style="color:var(--muted);font-size:13px;">Loading bloom_core.wasm...</span>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="cv-canvas" width="640" height="360"></canvas>
+      </div>
+      <div class="telemetry">
+        <div class="card"><b>4D Manifold:</b> <span id="tele-st4">-</span></div>
+        <div class="card"><b>AOI Sub-pixel Caliper:</b> <span id="tele-aoi">-</span></div>
+        <div class="card"><b>MOSSE 64x64 Gimbal:</b> <span id="tele-mosse">-</span></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./bloom_cv_lab.mjs"></script>
+</body>
+</html>

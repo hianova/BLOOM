@@ -6,6 +6,10 @@
 #include "bloom_scene.h"
 #include "bloom_spatial_qr.h"
 #include "bloom_surveil.h"
+#include "bloom_flow_track.h"
+#include "bloom_aoi.h"
+#include "bloom_noneuclid.h"
+#include "bloom_spacetime4d.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -679,4 +683,189 @@ uint32_t bloom_wasm_surv_step(uint32_t width, uint32_t height, uint32_t draw_hud
 
 uint32_t *bloom_wasm_surv_get_stats_ptr(void) {
     return g_surv_stats;
+}
+
+/* ============================================================================
+ * Non-Euclidean S^3/H^3 Uniforms, 4D Spacetime, AOI Caliper & MOSSE WASM Bridge
+ * ============================================================================ */
+
+#define BLOOM_WASM_ST4_OUT_MAX_W 640u
+#define BLOOM_WASM_ST4_OUT_MAX_H 360u
+#define BLOOM_WASM_ST4_OUT_CAP   (BLOOM_WASM_ST4_OUT_MAX_W * BLOOM_WASM_ST4_OUT_MAX_H * 4u)
+
+static BloomNonEuclidUniforms g_ne_uniforms;
+static BloomSt4Volume         g_st4_vol;
+static BloomKltState          g_st4_klt;
+static uint32_t               g_st4_inited = 0u;
+static uint8_t                g_st4_gray[BLOOM_WASM_SQR_MAX_W * BLOOM_WASM_SQR_MAX_H];
+static uint8_t                g_st4_out[BLOOM_WASM_ST4_OUT_CAP];
+static uint32_t               g_st4_stats[4];
+static BloomAoiCaliperScratch g_aoi_scratch;
+static float                  g_aoi_out[4];
+static BloomMosseState        g_mosse_state;
+static float                  g_mosse_out[8];
+
+uint8_t *bloom_wasm_noneuclid_get_uniforms_ptr(void) {
+    return (uint8_t *)(void *)&g_ne_uniforms;
+}
+
+uint32_t bloom_wasm_noneuclid_sizeof_uniforms(void) {
+    return (uint32_t)sizeof(BloomNonEuclidUniforms);
+}
+
+uint32_t bloom_wasm_noneuclid_make_uniforms(uint32_t width, uint32_t height,
+                                            uint32_t mode, float time_sec) {
+    return bloom_noneuclid_make_frame_uniforms(width, height, mode, time_sec, &g_ne_uniforms) ? 1u : 0u;
+}
+
+void bloom_wasm_st4_reset(void) {
+    bloom_wasm_surv_init(30.0f, 1.5f);
+    BloomKltConfig kcfg;
+    memset(&kcfg, 0, sizeof(kcfg));
+    kcfg.corner_mode = BLOOM_KLT_CORNER_SHITOMASI;
+    kcfg.max_corners = BLOOM_KLT_MAX_CORNERS;
+    kcfg.win_half = 3u;
+    kcfg.max_iters = 10u;
+    kcfg.min_dist = 8.0f;
+    kcfg.min_eig_thresh = 8.0f;
+    kcfg.fast_thresh = 16.0f;
+    kcfg.err_thresh = 35.0f;
+    kcfg.fb_err_thresh = 2.0f;
+    bloom_klt_init(&g_st4_klt, &kcfg);
+    bloom_st4_init(&g_st4_vol);
+    bloom_st4_set_overlay(&g_st4_vol,
+                          true, 0.20f, 0.25f, 0.80f, 0.85f,
+                          true, 0.50f, 0.08f, 0.50f, 0.92f);
+    memset(g_st4_stats, 0, sizeof(g_st4_stats));
+    g_st4_inited = 1u;
+}
+
+uint32_t bloom_wasm_st4_push_frame(uint32_t width, uint32_t height,
+                                   float t_norm, uint32_t push_slice) {
+    if (width == 0u || height == 0u ||
+        width > BLOOM_WASM_SQR_MAX_W || height > BLOOM_WASM_SQR_MAX_H) {
+        return 0u;
+    }
+    if (g_st4_inited == 0u) {
+        bloom_wasm_st4_reset();
+    }
+    if (!bloom_aoi_rgba8_to_gray(g_sqr_frame_buf, width, height, g_st4_gray)) {
+        return 0u;
+    }
+    (void)bloom_surv_step_rgba8(&g_surv_state, g_sqr_frame_buf, width, height);
+    (void)bloom_klt_step_gray8(&g_st4_klt, g_st4_gray, width, height);
+    (void)bloom_st4_push_surv_frame(&g_st4_vol, &g_surv_state, t_norm);
+    (void)bloom_st4_push_klt_frame(&g_st4_vol, &g_st4_klt, g_sqr_frame_buf, width, height, t_norm);
+    if (push_slice != 0u) {
+        (void)bloom_st4_push_foliation_slice(&g_st4_vol, g_sqr_frame_buf, width, height, t_norm);
+    }
+    (void)bloom_st4_detect_cpa(&g_st4_vol, 0.14f, 0.08f);
+
+    g_st4_stats[0] = g_st4_vol.num_samples;
+    g_st4_stats[1] = g_st4_vol.num_fibers;
+    g_st4_stats[2] = g_st4_vol.num_slices;
+    g_st4_stats[3] = g_st4_vol.num_cpa;
+    return g_st4_vol.num_fibers;
+}
+
+uint32_t bloom_wasm_st4_render(float cam_yaw, float cam_pitch, float current_t,
+                               uint32_t pip_w, uint32_t pip_h,
+                               uint32_t out_w, uint32_t out_h) {
+    if (out_w == 0u || out_h == 0u ||
+        out_w > BLOOM_WASM_ST4_OUT_MAX_W || out_h > BLOOM_WASM_ST4_OUT_MAX_H) {
+        return 0u;
+    }
+    const uint8_t *pip = NULL;
+    if (pip_w > 0u && pip_h > 0u &&
+        pip_w <= BLOOM_WASM_SQR_MAX_W && pip_h <= BLOOM_WASM_SQR_MAX_H) {
+        bloom_surv_draw_hud_rgba8(&g_surv_state, g_sqr_frame_buf, pip_w, pip_h);
+        pip = g_sqr_frame_buf;
+    }
+    BloomSt4Hyperplane hp;
+    bloom_st4_make_oblique_slice(0.55f * sinf(current_t * 4.5f),
+                                 -0.28f * cosf(current_t * 3.1f),
+                                 current_t, &hp);
+    return bloom_st4_render_rgba8(&g_st4_vol, &hp, cam_yaw, cam_pitch, current_t,
+                                  pip, pip_w, pip_h, g_st4_out, out_w, out_h) ? 1u : 0u;
+}
+
+uint8_t *bloom_wasm_st4_get_out_ptr(void)   { return g_st4_out; }
+uint32_t *bloom_wasm_st4_get_stats_ptr(void){ return g_st4_stats; }
+
+float *bloom_wasm_aoi_get_out_ptr(void)     { return g_aoi_out; }
+
+uint32_t bloom_wasm_aoi_caliper_edge(uint32_t width, uint32_t height,
+                                     float x0, float y0, float x1, float y1) {
+    memset(g_aoi_out, 0, sizeof(g_aoi_out));
+    if (width == 0u || height == 0u ||
+        width > BLOOM_WASM_SQR_MAX_W || height > BLOOM_WASM_SQR_MAX_H) {
+        return 0u;
+    }
+    if (!bloom_aoi_rgba8_to_gray(g_sqr_frame_buf, width, height, g_st4_gray)) {
+        return 0u;
+    }
+    BloomAoiCaliperSpec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.x0 = x0;
+    spec.y0 = y0;
+    spec.x1 = x1;
+    spec.y1 = y1;
+    spec.rake_width = 5.0f;
+    spec.sigma = 1.2f;
+    spec.min_contrast = 12.0f;
+    spec.min_separation_px = 2.0f;
+    spec.sample_step_px = 0.5f;
+    spec.polarity = BLOOM_AOI_POLARITY_ANY;
+
+    BloomAoiEdge edges[8];
+    uint32_t count = 0u;
+    if (!bloom_aoi_caliper_edges(g_st4_gray, width, height, &spec,
+                                 &g_aoi_scratch, edges, 8u, &count)) {
+        return 0u;
+    }
+    if (count > 0u) {
+        g_aoi_out[0] = edges[0].x;
+        g_aoi_out[1] = edges[0].y;
+        g_aoi_out[2] = edges[0].strength;
+        g_aoi_out[3] = edges[0].s_px;
+    }
+    return count;
+}
+
+float *bloom_wasm_mosse_get_out_ptr(void)   { return g_mosse_out; }
+
+uint32_t bloom_wasm_mosse_init(uint32_t width, uint32_t height,
+                               float cx, float cy, float bw, float bh) {
+    memset(g_mosse_out, 0, sizeof(g_mosse_out));
+    if (width == 0u || height == 0u ||
+        width > BLOOM_WASM_SQR_MAX_W || height > BLOOM_WASM_SQR_MAX_H) {
+        return 0u;
+    }
+    bloom_mosse_init(&g_mosse_state, NULL);
+    bool ok = bloom_mosse_init_target_rgba8(&g_mosse_state, g_sqr_frame_buf,
+                                            width, height, cx, cy, bw, bh);
+    if (ok) {
+        g_mosse_out[0] = g_mosse_state.cx;
+        g_mosse_out[1] = g_mosse_state.cy;
+        g_mosse_out[2] = 0.0f;
+        g_mosse_out[3] = 1.0f;
+    }
+    return ok ? 1u : 0u;
+}
+
+uint32_t bloom_wasm_mosse_step(uint32_t width, uint32_t height) {
+    if (width == 0u || height == 0u ||
+        width > BLOOM_WASM_SQR_MAX_W || height > BLOOM_WASM_SQR_MAX_H) {
+        return 0u;
+    }
+    BloomMosseResult res;
+    memset(&res, 0, sizeof(res));
+    bool locked = bloom_mosse_step_rgba8(&g_mosse_state, g_sqr_frame_buf, width, height, &res);
+    g_mosse_out[0] = res.cx;
+    g_mosse_out[1] = res.cy;
+    g_mosse_out[2] = res.psr;
+    g_mosse_out[3] = locked ? 1.0f : 0.0f;
+    g_mosse_out[4] = res.gimbal_err_x;
+    g_mosse_out[5] = res.gimbal_err_y;
+    return locked ? 1u : 0u;
 }

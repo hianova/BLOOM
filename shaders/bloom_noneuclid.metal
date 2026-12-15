@@ -261,13 +261,7 @@ inline float3 render_h3(float2 uv, constant BloomNonEuclidUniforms &u) {
     return col;
 }
 
-kernel void noneuclid_render_kernel(texture2d<float, access::write> out_tex [[texture(0)]],
-                                    constant BloomNonEuclidUniforms &u [[buffer(0)]],
-                                    uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= u.width || gid.y >= u.height) return;
-    float2 uv = (float2(gid) + 0.5f - 0.5f * float2(u.width, u.height)) / float(u.height) * 2.0f;
-    uv.y = -uv.y;
-
+inline float4 noneuclid_shade_uv(float2 uv, constant BloomNonEuclidUniforms &u) {
     float3 col;
     if (u.morph <= 0.001f) {
         col = render_s3(uv, u);
@@ -282,5 +276,38 @@ kernel void noneuclid_render_kernel(texture2d<float, access::write> out_tex [[te
     col *= clamp(vig, 0.55f, 1.0f) * u.exposure;
     col = clamp((col * (2.51f * col + 0.03f)) / (col * (2.43f * col + 0.59f) + 0.14f), 0.0f, 1.0f);
     col = pow(col, float3(1.0f / 2.2f));
-    out_tex.write(float4(col, 1.0f), gid);
+    return float4(col, 1.0f);
+}
+
+kernel void noneuclid_render_kernel(texture2d<float, access::write> out_tex [[texture(0)]],
+                                    constant BloomNonEuclidUniforms &u [[buffer(0)]],
+                                    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.width || gid.y >= u.height) return;
+    float2 uv = (float2(gid) + 0.5f - 0.5f * float2(u.width, u.height)) / float(u.height) * 2.0f;
+    uv.y = -uv.y;
+    out_tex.write(noneuclid_shade_uv(uv, u), gid);
+}
+
+struct NeFsOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex NeFsOut noneuclid_fs_vert(uint vid [[vertex_id]],
+                                 constant BloomNonEuclidUniforms &u [[buffer(0)]]) {
+    float2 pos[3] = {
+        float2(-1.0f, -1.0f),
+        float2( 3.0f, -1.0f),
+        float2(-1.0f,  3.0f)
+    };
+    NeFsOut o;
+    o.pos = float4(pos[vid], 0.0f, 1.0f);
+    float aspect = float(u.width) / max(float(u.height), 1.0f);
+    o.uv = pos[vid] * float2(aspect, 1.0f);
+    return o;
+}
+
+fragment float4 noneuclid_fs_frag(NeFsOut in [[stage_in]],
+                                  constant BloomNonEuclidUniforms &u [[buffer(0)]]) {
+    return noneuclid_shade_uv(in.uv, u);
 }

@@ -36,6 +36,7 @@ BIN_FLOW_TRACK_TEST = $(BUILD_DIR)/test_flow_track
 BIN_AOI_TEST = $(BUILD_DIR)/test_aoi
 BIN_STEREO_TEST = $(BUILD_DIR)/test_stereo
 BIN_NE_TEST = $(BUILD_DIR)/test_noneuclid
+BIN_NE_VRS_TEST = $(BUILD_DIR)/test_noneuclid_vrs
 BIN_ST4_TEST = $(BUILD_DIR)/test_spacetime4d
 BIN_KH_TEST = $(BUILD_DIR)/test_khronos_gltf
 BIN_CLAY_SWAP = $(BUILD_DIR)/clay_bloom_swap
@@ -46,9 +47,9 @@ WASM_SRCS = web/bloom_wasm_rt.c web/bloom_wasm_bridge.c src/bloom_bobj.c src/blo
 WASM_INCS = -DBLOOM_WASM_FREESTANDING -Iweb/wasm_sysroot -Iinclude
 WASM_FLAGS = --target=wasm32 -O3 -std=c17 -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror $(WASM_INCS) -Wl,--no-entry -Wl,--export-all -Wl,-z,stack-size=65536
 
-.PHONY: all lib cli wasm gate-wgpu test test-core test-sqr test-surveil test-flow-track test-aoi test-stereo test-noneuclid test-spacetime4d test-cv gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
+.PHONY: all lib cli wasm gate-wgpu test test-core test-sqr test-surveil test-flow-track test-aoi test-stereo test-noneuclid test-noneuclid-vrs test-spacetime4d test-cv gate-ci gate-conformance a2ui-swap gate-lean design-verify audit verify demo demo-deep-sea clean
 
-all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_SQR_TEST) $(BIN_SURV_TEST) $(BIN_FLOW_TRACK_TEST) $(BIN_AOI_TEST) $(BIN_STEREO_TEST) $(BIN_NE_TEST) $(BIN_ST4_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
+all: $(LIB_BLOOM) $(BIN_CLI) $(BIN_CORE_TEST) $(BIN_SQR_TEST) $(BIN_SURV_TEST) $(BIN_FLOW_TRACK_TEST) $(BIN_AOI_TEST) $(BIN_STEREO_TEST) $(BIN_NE_TEST) $(BIN_NE_VRS_TEST) $(BIN_ST4_TEST) $(BIN_METAL_TEST) $(BIN_SDK_TEST) $(BIN_M2_TEST) $(BIN_VRS_TEST) $(BIN_STREAM_TEST) $(BIN_V3_TEST) $(BIN_STAGE12_TEST) $(BIN_DEMO) $(BIN_DEEP_SEA)
 
 lib: $(LIB_BLOOM)
 
@@ -146,7 +147,7 @@ $(BUILD_DIR)/bloom_noneuclid.o: src/bloom_noneuclid.c include/bloom_noneuclid.h 
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/bloom_spacetime4d.o: src/bloom_spacetime4d.c include/bloom_spacetime4d.h include/bloom_surveil.h include/bloom_flow_track.h Makefile
+$(BUILD_DIR)/bloom_spacetime4d.o: src/bloom_spacetime4d.c include/bloom_spacetime4d.h include/bloom_surveil.h include/bloom_flow_track.h include/bloom_stereo.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -206,9 +207,13 @@ $(BIN_NE_TEST): tests/test_noneuclid.c $(BUILD_DIR)/bloom_noneuclid.o include/bl
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_noneuclid.c $(BUILD_DIR)/bloom_noneuclid.o -lm -o $@
 
-$(BIN_ST4_TEST): tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o $(BUILD_DIR)/bloom_flow_track.o include/bloom_spacetime4d.h include/bloom_surveil.h include/bloom_flow_track.h Makefile
+$(BIN_NE_VRS_TEST): tests/test_noneuclid_vrs.mm include/bloom.h $(LIB_BLOOM) Makefile
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o $(BUILD_DIR)/bloom_flow_track.o -lm -o $@
+	$(CXX) $(CXXFLAGS) tests/test_noneuclid_vrs.mm $(LIB_BLOOM) $(FRAMEWORKS) -lm -o $@
+
+$(BIN_ST4_TEST): tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o $(BUILD_DIR)/bloom_surveil.o $(BUILD_DIR)/bloom_flow_track.o $(BUILD_DIR)/bloom_stereo.o include/bloom_spacetime4d.h include/bloom_surveil.h include/bloom_flow_track.h include/bloom_stereo.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_spacetime4d.c $(BUILD_DIR)/bloom_spacetime4d.o $(BUILD_DIR)/bloom_surveil.o $(BUILD_DIR)/bloom_flow_track.o $(BUILD_DIR)/bloom_stereo.o -lm -o $@
 
 $(BIN_METAL_TEST): tests/test_bloom_metal.mm $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o Makefile
 	@mkdir -p $(BUILD_DIR)
@@ -280,6 +285,9 @@ test-stereo: $(BIN_STEREO_TEST)
 
 test-noneuclid: $(BIN_NE_TEST)
 	$(BIN_NE_TEST)
+
+test-noneuclid-vrs: $(BIN_NE_VRS_TEST)
+	$(BIN_NE_VRS_TEST)
 
 test-spacetime4d: $(BIN_ST4_TEST)
 	$(BIN_ST4_TEST)
