@@ -17,6 +17,7 @@ SHADERS: List[Tuple[str, str]] = [
     ("shaders/bloom_postfx.metal", "bloom_embedded_postfx_shader"),
     ("shaders/bloom_shadow.metal", "bloom_embedded_shadow_shader"),
     ("shaders/bloom_vfx.metal", "bloom_embedded_vfx_shader"),
+    ("shaders/bloom_noneuclid.metal", "bloom_embedded_noneuclid_shader"),
 ]
 
 

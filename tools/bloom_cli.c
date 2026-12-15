@@ -3,6 +3,7 @@
 
 #include <libgen.h>
 #include <mach-o/dyld.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -84,6 +85,8 @@ static void print_usage(const char *argv0) {
         "  track <video> --scene  Track 3D objects in MP4 via GPU BloomVision and emit SOUND video_trace JSON\n"
         "  analyze <video>        Open-scene real-time environment/behavior analyzer + Lean 4 policy emitter\n"
         "  surveil <video>        Classic multi-object adaptive BG, Kalman tracker, tripwire & intrusion HUD\n"
+        "  spacetime <video>      4D (x,y,z,t) world-tube manifold + oblique hyperplane slice + CPA -> MP4\n"
+        "  noneuclid              GPU Metal 3 Non-Euclidean S^3 (3-sphere) & H^3 (hyperbolic) renderer -> MP4\n"
         "  lint <scene.json>      Deterministic GPU-grounded UI/3D lint (0-token stdout on clean scenes)\n"
         "  preview <scene.json>   Interactive Cocoa + Metal 3 hot-reload preview window\n"
         "  sqr <subcommand>       Spatial-QR 6-DoF AR tools (encode, decode, live)\n"
@@ -1385,6 +1388,283 @@ static int cmd_surveil(int argc, char **argv) {
     return (frames > 0u) ? 0 : 1;
 }
 
+static int cmd_noneuclid(int argc, char **argv) {
+    uint32_t mode = BLOOM_NE_MODE_SHOWCASE;
+    uint32_t w = 1280u, h = 720u, frames = 300u, fps = 30u;
+    const char *out_mp4 = "build/videos/bloom_noneuclid_s3_h3.mp4";
+
+    for (int i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "s3") == 0) mode = BLOOM_NE_MODE_S3;
+            else if (strcmp(m, "h3") == 0) mode = BLOOM_NE_MODE_H3;
+            else mode = BLOOM_NE_MODE_SHOWCASE;
+        } else if (strcmp(argv[i], "--w") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 64u && v <= 4096u) w = v;
+        } else if (strcmp(argv[i], "--h") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 64u && v <= 4096u) h = v;
+        } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 1u && v <= 3600u) frames = v;
+        } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 1u && v <= 120u) fps = v;
+        } else if (strcmp(argv[i], "--out-mp4") == 0 && i + 1 < argc) {
+            out_mp4 = argv[++i];
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("Usage: bloom noneuclid [--mode s3|h3|showcase] [--w 1280] [--h 720] [--frames 300] [--fps 30] [--out-mp4 P]\n");
+            return 0;
+        }
+    }
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    bool ok = bloom_noneuclid_export_mp4_mac(mode, w, h, frames, fps, out_mp4);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double ms = ((double)(t1.tv_sec - t0.tv_sec) * 1e3) + ((double)(t1.tv_nsec - t0.tv_nsec) * 1e-6);
+    if (!ok) {
+        fprintf(stderr, "[BLOOM noneuclid] Failed exporting MP4 to '%s'\n", out_mp4);
+        return 1;
+    }
+    printf("BLOOM NONEUCLID OK: mode=%u %ux%u frames=%u fps=%u %.2fms (%.1f fps) -> %s\n",
+           mode, w, h, frames, fps, ms, (ms > 0.0) ? ((double)frames * 1000.0 / ms) : 0.0, out_mp4);
+    return 0;
+}
+
+static int cmd_spacetime(int argc, char **argv) {
+    const char *in_path = NULL;
+    const char *out_mp4 = "build/videos/bloom_spacetime4d.mp4";
+    uint32_t out_w = 1280u, out_h = 720u, out_fps = 30u, max_in_frames = 240u;
+
+    BloomSurvConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fps = 30.0f;
+    cfg.bg_alpha = 0.04f;
+    cfg.fg_thresh = 24.0f;
+    cfg.loiter_sec = 1.5f;
+    cfg.abandon_sec = 3.0f;
+    cfg.speed_hazard_thresh = 0.45f;
+    cfg.max_coast_frames = 8u;
+    cfg.min_blob_pixels = 10u;
+
+    for (int i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--out-mp4") == 0 && i + 1 < argc) {
+            out_mp4 = argv[++i];
+        } else if (strcmp(argv[i], "--w") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 160u && v <= 4096u) out_w = v;
+        } else if (strcmp(argv[i], "--h") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 120u && v <= 4096u) out_h = v;
+        } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 1u && v <= 120u) out_fps = v;
+        } else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) {
+            uint32_t v = (uint32_t)atoi(argv[++i]);
+            if (v >= 2u && v <= 360u) max_in_frames = v;
+        } else if (strcmp(argv[i], "--zone") == 0 && i + 1 < argc && cfg.num_zones < BLOOM_SURV_MAX_ZONES) {
+            float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            if (sscanf(argv[++i], "%f,%f,%f,%f", &x0, &y0, &x1, &y1) == 4) {
+                BloomSurvZone *zn = &cfg.zones[cfg.num_zones++];
+                zn->x0 = x0; zn->y0 = y0; zn->x1 = x1; zn->y1 = y1; zn->kind = 0u;
+            }
+        } else if (strcmp(argv[i], "--tripwire") == 0 && i + 1 < argc && cfg.num_tripwires < BLOOM_SURV_MAX_TRIPWIRES) {
+            float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            if (sscanf(argv[++i], "%f,%f,%f,%f", &x0, &y0, &x1, &y1) == 4) {
+                BloomSurvTripwire *tw = &cfg.tripwires[cfg.num_tripwires++];
+                tw->x0 = x0; tw->y0 = y0; tw->x1 = x1; tw->y1 = y1;
+            }
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("Usage: bloom spacetime <in.mp4> [--zone x0,y0,x1,y1] [--tripwire x0,y0,x1,y1] [--w 1280] [--h 720] [--fps 30] [--out-mp4 P]\n");
+            return 0;
+        } else if (argv[i][0] != '-' && !in_path) {
+            in_path = argv[i];
+        }
+    }
+
+    if (!in_path) {
+        fprintf(stderr, "Usage: bloom spacetime <in.mp4> [--out-mp4 P]\n");
+        return 1;
+    }
+
+    uint32_t dec_w = 0u, dec_h = 0u;
+    if (!probe_media_dims_ffprobe(in_path, &dec_w, &dec_h) || dec_w == 0u || dec_h == 0u) {
+        dec_w = 320u;
+        dec_h = 320u;
+    }
+    if (dec_w > 480u || dec_h > 480u) {
+        if (dec_w >= dec_h) {
+            dec_h = (dec_h * 480u) / dec_w;
+            dec_w = 480u;
+        } else {
+            dec_w = (dec_w * 480u) / dec_h;
+            dec_h = 480u;
+        }
+    }
+    dec_w &= ~1u;
+    dec_h &= ~1u;
+    if (dec_w < 16u) dec_w = 16u;
+    if (dec_h < 16u) dec_h = 16u;
+
+    size_t pip_bytes = (size_t)dec_w * (size_t)dec_h * 4u;
+    uint8_t *pip_ring = (uint8_t *)malloc(pip_bytes * (size_t)max_in_frames);
+    BloomSt4Volume *vol = (BloomSt4Volume *)calloc(1u, sizeof(BloomSt4Volume));
+    uint8_t *out_rgba = (uint8_t *)malloc((size_t)out_w * (size_t)out_h * 4u);
+    if (!pip_ring || !vol || !out_rgba) {
+        free(pip_ring);
+        free(vol);
+        free(out_rgba);
+        return 1;
+    }
+
+    char scale_arg[64], maxf_arg[32];
+    snprintf(scale_arg, sizeof(scale_arg), "scale=%u:%u", dec_w, dec_h);
+    snprintf(maxf_arg, sizeof(maxf_arg), "%u", max_in_frames);
+
+    int pipe_in[2];
+    if (pipe(pipe_in) != 0) {
+        free(pip_ring); free(vol); free(out_rgba);
+        return 1;
+    }
+    pid_t dec_pid = fork();
+    if (dec_pid < 0) {
+        close(pipe_in[0]); close(pipe_in[1]);
+        free(pip_ring); free(vol); free(out_rgba);
+        return 1;
+    }
+    if (dec_pid == 0) {
+        close(pipe_in[0]);
+        dup2(pipe_in[1], STDOUT_FILENO);
+        close(pipe_in[1]);
+        const char *args[] = {
+            "ffmpeg", "-v", "error", "-i", in_path,
+            "-vf", scale_arg, "-frames:v", maxf_arg,
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-", NULL
+        };
+        execvp("ffmpeg", (char *const *)args);
+        _exit(127);
+    }
+    close(pipe_in[1]);
+
+    static BloomSurvState surv_st;
+    bloom_surv_init(&surv_st, &cfg);
+    bloom_st4_init(vol);
+    bloom_st4_set_overlay(vol,
+                          cfg.num_zones > 0u,
+                          cfg.num_zones > 0u ? cfg.zones[0].x0 : 0.0f,
+                          cfg.num_zones > 0u ? cfg.zones[0].y0 : 0.0f,
+                          cfg.num_zones > 0u ? cfg.zones[0].x1 : 0.0f,
+                          cfg.num_zones > 0u ? cfg.zones[0].y1 : 0.0f,
+                          cfg.num_tripwires > 0u,
+                          cfg.num_tripwires > 0u ? cfg.tripwires[0].x0 : 0.0f,
+                          cfg.num_tripwires > 0u ? cfg.tripwires[0].y0 : 0.0f,
+                          cfg.num_tripwires > 0u ? cfg.tripwires[0].x1 : 0.0f,
+                          cfg.num_tripwires > 0u ? cfg.tripwires[0].y1 : 0.0f);
+
+    uint32_t n_vid = 0u;
+    while (n_vid < max_in_frames) {
+        uint8_t *dst = pip_ring + (size_t)n_vid * pip_bytes;
+        size_t got = 0u;
+        while (got < pip_bytes) {
+            ssize_t n = read(pipe_in[0], dst + got, pip_bytes - got);
+            if (n <= 0) break;
+            got += (size_t)n;
+        }
+        if (got < pip_bytes) break;
+        (void)bloom_surv_step_rgba8(&surv_st, dst, dec_w, dec_h);
+        float tn = (float)n_vid / (float)(max_in_frames > 1u ? (max_in_frames - 1u) : 1u);
+        (void)bloom_st4_push_surv_frame(vol, &surv_st, tn);
+        bloom_surv_draw_hud_rgba8(&surv_st, dst, dec_w, dec_h);
+        n_vid++;
+    }
+    close(pipe_in[0]);
+    int st_dec = 0;
+    waitpid(dec_pid, &st_dec, 0);
+
+    if (n_vid > 1u) {
+        /* Rescale recorded sample timestamps tightly into [0..1] over actual video frame count. */
+        float inv_span = (float)(max_in_frames - 1u) / (float)(n_vid - 1u);
+        for (uint32_t i = 0u; i < vol->num_samples; ++i) {
+            float ts = vol->samples[i].t * inv_span;
+            vol->samples[i].t = (ts > 1.0f) ? 1.0f : ts;
+        }
+    }
+    uint32_t cpa_cnt = bloom_st4_detect_cpa(vol, 0.14f, 0.08f);
+
+    uint32_t out_frames = (n_vid >= 180u) ? n_vid : 210u;
+    char dim_arg[64], fps_arg[32];
+    snprintf(dim_arg, sizeof(dim_arg), "%ux%u", out_w, out_h);
+    snprintf(fps_arg, sizeof(fps_arg), "%u", out_fps);
+
+    int pipe_out[2];
+    if (pipe(pipe_out) != 0 || n_vid == 0u) {
+        if (n_vid > 0u) { close(pipe_out[0]); close(pipe_out[1]); }
+        free(pip_ring); free(vol); free(out_rgba);
+        return 1;
+    }
+    pid_t enc_pid = fork();
+    if (enc_pid < 0) {
+        close(pipe_out[0]); close(pipe_out[1]);
+        free(pip_ring); free(vol); free(out_rgba);
+        return 1;
+    }
+    if (enc_pid == 0) {
+        close(pipe_out[1]);
+        dup2(pipe_out[0], STDIN_FILENO);
+        close(pipe_out[0]);
+        const char *args[] = {
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgba",
+            "-s", dim_arg, "-r", fps_arg, "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-crf", "18", "-movflags", "+faststart",
+            out_mp4, NULL
+        };
+        execvp("ffmpeg", (char *const *)args);
+        _exit(127);
+    }
+    close(pipe_out[0]);
+
+    bool enc_ok = true;
+    size_t out_frame_bytes = (size_t)out_w * (size_t)out_h * 4u;
+    for (uint32_t f = 0u; f < out_frames; ++f) {
+        float u = (out_frames > 1u) ? ((float)f / (float)(out_frames - 1u)) : 0.0f;
+        uint32_t pidx = (uint32_t)(u * (float)(n_vid - 1u) + 0.5f);
+        if (pidx >= n_vid) pidx = n_vid - 1u;
+        const uint8_t *pip = pip_ring + (size_t)pidx * pip_bytes;
+
+        BloomSt4Hyperplane hp;
+        bloom_st4_make_oblique_slice(0.55f * sinf(u * 4.5f), -0.28f * cosf(u * 3.1f), u, &hp);
+        float yaw = -0.62f + 1.32f * u;
+        float pitch = 0.34f + 0.14f * sinf(u * 6.283185f);
+
+        (void)bloom_st4_render_rgba8(vol, &hp, yaw, pitch, u, pip, dec_w, dec_h,
+                                     out_rgba, out_w, out_h);
+
+        size_t sent = 0u;
+        while (sent < out_frame_bytes) {
+            ssize_t w = write(pipe_out[1], out_rgba + sent, out_frame_bytes - sent);
+            if (w <= 0) { enc_ok = false; break; }
+            sent += (size_t)w;
+        }
+        if (!enc_ok) break;
+    }
+
+    close(pipe_out[1]);
+    int st_enc = 0;
+    waitpid(enc_pid, &st_enc, 0);
+
+    printf("BLOOM SPACETIME4D OK: vid_frames=%u out_frames=%u (%ux%u) samples=%u cpa=%u -> %s\n",
+           n_vid, out_frames, out_w, out_h, vol->num_samples, cpa_cnt, out_mp4);
+
+    free(pip_ring);
+    free(vol);
+    free(out_rgba);
+    return (enc_ok && WIFEXITED(st_enc) && WEXITSTATUS(st_enc) == 0) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc <= 1) {
         print_usage(argv[0]);
@@ -1422,6 +1702,12 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "surveil") == 0) {
         return cmd_surveil(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "noneuclid") == 0) {
+        return cmd_noneuclid(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "spacetime") == 0) {
+        return cmd_spacetime(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "lint") == 0) {
         return cmd_lint(argc - 2, argv + 2);

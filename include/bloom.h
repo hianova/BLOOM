@@ -24,6 +24,8 @@
 #include "bloom_flow_track.h"
 #include "bloom_aoi.h"
 #include "bloom_stereo.h"
+#include "bloom_noneuclid.h"
+#include "bloom_spacetime4d.h"
 
 #ifdef __cplusplus
 extern "C" {
