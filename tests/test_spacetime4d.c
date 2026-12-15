@@ -10,6 +10,7 @@ static void push_synth_point(BloomSurvState *st, float cx, float cy, float bw, f
                              uint32_t track_id, uint32_t alert_mask) {
     memset(st, 0, sizeof(*st));
     st->tracks[0].active = true;
+    st->tracks[0].confirmed = true;
     st->tracks[0].track_id = track_id;
     st->tracks[0].cx = cx;
     st->tracks[0].cy = cy;
@@ -32,6 +33,7 @@ int main(void) {
         push_synth_point(&st, 0.2f + 0.6f * t, 0.3f + 0.4f * t, 0.12f, 0.16f, 1u,
                          (f >= 14u) ? BLOOM_SURV_ALERT_BIT_INTRUSION : 0u);
         st.tracks[1].active = true;
+        st.tracks[1].confirmed = true;
         st.tracks[1].track_id = 2u;
         st.tracks[1].cx = 0.8f - 0.6f * t;
         st.tracks[1].cy = 0.3f + 0.4f * t;
@@ -136,7 +138,7 @@ int main(void) {
     bloom_surv_init(surv_s, &surv_cfg);
     bloom_st4_init(vol_s);
 
-    for (uint32_t f = 0u; f < 6u; ++f) {
+    for (uint32_t f = 0u; f < 8u; ++f) {
         /* Dark calm background on bg frames (f < 2), textured foreground block at d=20 for f >= 2 */
         for (uint32_t y = 0u; y < sh; ++y) {
             for (uint32_t x = 0u; x < sw; ++x) {
@@ -151,7 +153,7 @@ int main(void) {
             }
         }
         if (f >= 2u) {
-            uint32_t bx0 = 56u + (f - 2u) * 8u, bx1 = bx0 + 36u;
+            uint32_t bx0 = 56u + (f - 2u) * 5u, bx1 = bx0 + 36u;
             uint32_t by0 = 36u, by1 = 84u;
             for (uint32_t y = by0; y < by1; ++y) {
                 for (uint32_t x = bx0; x < bx1; ++x) {
@@ -167,7 +169,7 @@ int main(void) {
             }
         }
         (void)bloom_surv_step_rgba8(surv_s, left_r, sw, sh);
-        if (f == 5u) {
+        if (f == 7u) {
             assert(bloom_stereo_sgm_step(sgm, left_r, right_r, sw, sh));
             uint32_t n_st = bloom_st4_push_surv_stereo_frame(vol_s, surv_s, sgm, 6.0f, 1.0f);
             assert(n_st >= 1u);

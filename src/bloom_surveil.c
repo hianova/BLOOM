@@ -15,12 +15,13 @@ static void surv_default_config(BloomSurvConfig *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->fps = 30.0f;
     cfg->bg_alpha = 0.035f;
-    cfg->fg_thresh = 24.0f;
+    cfg->fg_thresh = 28.0f;
     cfg->loiter_sec = 2.0f;
     cfg->abandon_sec = 3.5f;
     cfg->speed_hazard_thresh = 0.45f;
     cfg->max_coast_frames = 8u;
-    cfg->min_blob_pixels = 10u;
+    cfg->min_blob_pixels = 24u;
+    cfg->min_confirm_hits = 3u;
 }
 
 void bloom_surv_init(BloomSurvState *st, const BloomSurvConfig *cfg) {
@@ -33,12 +34,13 @@ void bloom_surv_init(BloomSurvState *st, const BloomSurvConfig *cfg) {
     }
     if (st->cfg.fps < 1.0f) st->cfg.fps = 30.0f;
     if (st->cfg.bg_alpha <= 0.0f || st->cfg.bg_alpha > 0.5f) st->cfg.bg_alpha = 0.035f;
-    if (st->cfg.fg_thresh < 6.0f) st->cfg.fg_thresh = 24.0f;
+    if (st->cfg.fg_thresh < 6.0f) st->cfg.fg_thresh = 28.0f;
     if (st->cfg.loiter_sec <= 0.0f) st->cfg.loiter_sec = 2.0f;
     if (st->cfg.abandon_sec <= 0.0f) st->cfg.abandon_sec = 3.5f;
     if (st->cfg.speed_hazard_thresh <= 0.0f) st->cfg.speed_hazard_thresh = 0.45f;
     if (st->cfg.max_coast_frames == 0u) st->cfg.max_coast_frames = 8u;
-    if (st->cfg.min_blob_pixels < 4u) st->cfg.min_blob_pixels = 10u;
+    if (st->cfg.min_blob_pixels < 4u) st->cfg.min_blob_pixels = 24u;
+    if (st->cfg.min_confirm_hits == 0u) st->cfg.min_confirm_hits = 3u;
     if (st->cfg.num_zones > BLOOM_SURV_MAX_ZONES) st->cfg.num_zones = BLOOM_SURV_MAX_ZONES;
     if (st->cfg.num_tripwires > BLOOM_SURV_MAX_TRIPWIRES) {
         st->cfg.num_tripwires = BLOOM_SURV_MAX_TRIPWIRES;
@@ -257,22 +259,47 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
     const uint32_t gw = BLOOM_SURV_GRID_W;
     const uint32_t gh = BLOOM_SURV_GRID_H;
 
-    /* 1. Downsample RGBA8 -> 160x120 luma & inspect frame-wide exposure/pan delta. */
-    uint32_t large_diff_cnt = 0u;
+    /* 1. 2x2 area-averaged downsample + 3x3 binomial filter to suppress H.264 noise/jitter. */
     for (uint32_t gy = 0u; gy < gh; ++gy) {
-        uint32_t sy = (gy * height + (height >> 1u)) / gh;
-        if (sy >= height) sy = height - 1u;
-        const uint8_t *row = rgba + ((size_t)sy * (size_t)width * 4u);
+        uint32_t sy0 = (gy * height + (height >> 1u)) / gh;
+        if (sy0 >= height) sy0 = height - 1u;
+        uint32_t sy1 = (sy0 + 1u < height) ? (sy0 + 1u) : sy0;
+        const uint8_t *r0 = rgba + ((size_t)sy0 * (size_t)width * 4u);
+        const uint8_t *r1 = rgba + ((size_t)sy1 * (size_t)width * 4u);
         for (uint32_t gx = 0u; gx < gw; ++gx) {
-            uint32_t sx = (gx * width + (width >> 1u)) / gw;
-            if (sx >= width) sx = width - 1u;
-            const uint8_t *px = row + ((size_t)sx * 4u);
-            uint32_t yval = (77u * (uint32_t)px[0] + 150u * (uint32_t)px[1] +
-                             29u * (uint32_t)px[2]) >> 8u;
+            uint32_t sx0 = (gx * width + (width >> 1u)) / gw;
+            if (sx0 >= width) sx0 = width - 1u;
+            uint32_t sx1 = (sx0 + 1u < width) ? (sx0 + 1u) : sx0;
+            const uint8_t *p00 = r0 + ((size_t)sx0 * 4u);
+            const uint8_t *p01 = r0 + ((size_t)sx1 * 4u);
+            const uint8_t *p10 = r1 + ((size_t)sx0 * 4u);
+            const uint8_t *p11 = r1 + ((size_t)sx1 * 4u);
+            uint32_t y00 = (77u * (uint32_t)p00[0] + 150u * (uint32_t)p00[1] + 29u * (uint32_t)p00[2]) >> 8u;
+            uint32_t y01 = (77u * (uint32_t)p01[0] + 150u * (uint32_t)p01[1] + 29u * (uint32_t)p01[2]) >> 8u;
+            uint32_t y10 = (77u * (uint32_t)p10[0] + 150u * (uint32_t)p10[1] + 29u * (uint32_t)p10[2]) >> 8u;
+            uint32_t y11 = (77u * (uint32_t)p11[0] + 150u * (uint32_t)p11[1] + 29u * (uint32_t)p11[2]) >> 8u;
+            st->fg_tmp[gy * gw + gx] = (uint8_t)((y00 + y01 + y10 + y11 + 2u) >> 2u);
+        }
+    }
+
+    uint32_t large_diff_cnt = 0u;
+    float diff_sum = 0.0f;
+    for (uint32_t gy = 0u; gy < gh; ++gy) {
+        uint32_t ym = (gy > 0u) ? (gy - 1u) : 0u;
+        uint32_t yp = (gy + 1u < gh) ? (gy + 1u) : (gh - 1u);
+        for (uint32_t gx = 0u; gx < gw; ++gx) {
+            uint32_t xm = (gx > 0u) ? (gx - 1u) : 0u;
+            uint32_t xp = (gx + 1u < gw) ? (gx + 1u) : (gw - 1u);
+            uint32_t acc =
+                (uint32_t)st->fg_tmp[ym * gw + xm] + 2u * (uint32_t)st->fg_tmp[ym * gw + gx] + (uint32_t)st->fg_tmp[ym * gw + xp] +
+                2u * (uint32_t)st->fg_tmp[gy * gw + xm] + 4u * (uint32_t)st->fg_tmp[gy * gw + gx] + 2u * (uint32_t)st->fg_tmp[gy * gw + xp] +
+                (uint32_t)st->fg_tmp[yp * gw + xm] + 2u * (uint32_t)st->fg_tmp[yp * gw + gx] + (uint32_t)st->fg_tmp[yp * gw + xp];
             uint32_t gi = gy * gw + gx;
-            st->luma_cur[gi] = (uint8_t)yval;
+            uint8_t ysm = (uint8_t)((acc + 8u) >> 4u);
+            st->luma_cur[gi] = ysm;
             if (st->frame_idx > 0u) {
-                float d = fabsf((float)yval - st->bg_mean[gi]);
+                float d = fabsf((float)ysm - st->bg_mean[gi]);
+                diff_sum += d;
                 if (d > st->cfg.fg_thresh) large_diff_cnt++;
             }
         }
@@ -281,23 +308,26 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
     if (st->frame_idx == 0u) {
         for (uint32_t i = 0u; i < BLOOM_SURV_GRID_PIX; ++i) {
             st->bg_mean[i] = (float)st->luma_cur[i];
-            st->bg_var[i] = 36.0f;
+            st->bg_var[i] = 48.0f;
             st->fg_mask[i] = 0u;
         }
         st->frame_idx = 1u;
         return 0u;
     }
 
-    /* Fast re-adaptation during sudden global camera pan / illumination jump. */
-    bool global_pan = (large_diff_cnt > (BLOOM_SURV_GRID_PIX * 45u) / 100u);
+    /* Fast re-adaptation during sudden global camera pan / illumination jump + adaptive floor. */
+    float mean_diff = diff_sum / (float)BLOOM_SURV_GRID_PIX;
+    bool global_pan = (large_diff_cnt > (BLOOM_SURV_GRID_PIX * 35u) / 100u);
     float alpha = global_pan ? 0.35f : st->cfg.bg_alpha;
+    float adaptive_floor = mean_diff * 2.1f + 12.0f;
 
     for (uint32_t i = 0u; i < BLOOM_SURV_GRID_PIX; ++i) {
         float y = (float)st->luma_cur[i];
         float diff = y - st->bg_mean[i];
         float std_dev = sqrtf(st->bg_var[i] > 1.0f ? st->bg_var[i] : 1.0f);
-        float thresh = 2.6f * std_dev;
+        float thresh = 3.0f * std_dev;
         if (thresh < st->cfg.fg_thresh) thresh = st->cfg.fg_thresh;
+        if (thresh < adaptive_floor) thresh = adaptive_floor;
 
         if (fabsf(diff) > thresh && !global_pan) {
             st->fg_mask[i] = 1u;
@@ -308,7 +338,7 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
             st->bg_mean[i] += alpha * diff;
             float v_up = diff * diff - st->bg_var[i];
             st->bg_var[i] += alpha * v_up;
-            if (st->bg_var[i] < 16.0f) st->bg_var[i] = 16.0f;
+            if (st->bg_var[i] < 36.0f) st->bg_var[i] = 36.0f;
             if (st->bg_var[i] > 2500.0f) st->bg_var[i] = 2500.0f;
         }
     }
@@ -357,7 +387,8 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
                 float dist = sqrtf(dx * dx + dy * dy);
                 float iou = surv_box_iou(tx0, ty0, tx1, ty1,
                                          blobs[b].x0, blobs[b].y0, blobs[b].x1, blobs[b].y1);
-                if (dist > 0.22f && iou < 0.08f) continue;
+                float max_dist = tr->confirmed ? 0.22f : 0.12f;
+                if (dist > max_dist && iou < 0.08f) continue;
 
                 /* Prefer high IoU & close predicted centroid; bias toward longer-lived tracks. */
                 float cost = dist - 0.35f * iou;
@@ -393,13 +424,19 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
         tr->hits++;
         tr->missed_frames = 0u;
         tr->occluded = false;
+        if (tr->hits >= st->cfg.min_confirm_hits) tr->confirmed = true;
         surv_push_trail(tr, tr->cx, tr->cy);
     }
 
-    /* 5. B4_BOT coasting for unmatched active tracks & retire stale tracks. */
+    /* 5. B4_BOT coasting for unmatched confirmed tracks; immediately drop 1-hit tentative noise. */
     for (uint32_t t = 0u; t < BLOOM_SURV_MAX_TRACKS; ++t) {
         BloomSurvTrack *tr = &st->tracks[t];
         if (!tr->active || track_matched[t]) continue;
+        if (!tr->confirmed) {
+            tr->active = false;
+            tr->occluded = false;
+            continue;
+        }
         tr->missed_frames++;
         tr->occluded = true;
         /* Slightly damp velocity during blind coasting. */
@@ -411,7 +448,7 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
         }
     }
 
-    /* 6. Spawn tracks for unmatched blobs. */
+    /* 6. Spawn tentative tracks for unmatched blobs. */
     for (uint32_t b = 0u; b < nblobs; ++b) {
         if (blobs[b].used) continue;
         int32_t free_slot = -1;
@@ -426,6 +463,7 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
         memset(tr, 0, sizeof(*tr));
         tr->active = true;
         tr->occluded = false;
+        tr->confirmed = (1u >= st->cfg.min_confirm_hits);
         tr->track_id = st->next_track_id++;
         tr->age_frames = 1u;
         tr->hits = 1u;
@@ -445,8 +483,9 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
     for (uint32_t t = 0u; t < BLOOM_SURV_MAX_TRACKS; ++t) {
         BloomSurvTrack *tr = &st->tracks[t];
         if (!tr->active) continue;
-        active_cnt++;
         tr->alert_mask = 0u;
+        if (!tr->confirmed) continue;
+        active_cnt++;
 
         float speed_frame = sqrtf(tr->vx * tr->vx + tr->vy * tr->vy);
         float speed_sec = speed_frame * st->cfg.fps;
@@ -456,7 +495,7 @@ uint32_t bloom_surv_step_rgba8(BloomSurvState *st, const uint8_t *rgba,
             tr->low_speed_frames = 0u;
         }
 
-        if (tr->hits >= 2u && !tr->occluded) {
+        if (!tr->occluded) {
             /* Tripwires */
             for (uint32_t tw = 0u; tw < st->cfg.num_tripwires; ++tw) {
                 BloomSurvTripwire *wire = &st->cfg.tripwires[tw];
@@ -606,7 +645,7 @@ void bloom_surv_draw_hud_rgba8(const BloomSurvState *st, uint8_t *rgba,
 
     for (uint32_t t = 0u; t < BLOOM_SURV_MAX_TRACKS; ++t) {
         const BloomSurvTrack *tr = &st->tracks[t];
-        if (!tr->active) continue;
+        if (!tr->active || !tr->confirmed) continue;
 
         /* Persistent breadcrumb trajectory */
         for (uint32_t p = 1u; p < tr->trail_len; ++p) {

@@ -66,7 +66,8 @@ typedef struct {
 typedef struct {
     bool     active;
     bool     occluded;      /**< True when coasting via B4_BOT prediction across brief dropout. */
-    uint8_t  _pad[2];
+    bool     confirmed;     /**< True once hits >= min_confirm_hits (suppresses 1-frame noise). */
+    uint8_t  _pad[1];
     uint32_t track_id;
     uint32_t age_frames;
     uint32_t hits;
@@ -103,6 +104,7 @@ typedef struct {
     float             speed_hazard_thresh; /**< Normalized units/sec threshold. */
     uint32_t          max_coast_frames;
     uint32_t          min_blob_pixels;     /**< Minimum pixels on 160x120 grid. */
+    uint32_t          min_confirm_hits;    /**< Hits before confirming track (0 -> 3). */
     uint32_t          num_zones;
     BloomSurvZone     zones[BLOOM_SURV_MAX_ZONES];
     uint32_t          num_tripwires;

@@ -105,7 +105,7 @@ int main(void) {
         draw_target_box(frame, W, H, bx, by, 0.045f, 0.06f, 90u, 230u, 220u);
 
         uint32_t cnt = bloom_surv_step_rgba8(&g_st, frame, W, H);
-        ASSERT_TRUE(cnt >= 2u);
+        if (f >= 3u) ASSERT_TRUE(cnt >= 2u);
         if (f == 3u) {
             const BloomSurvTrack *ta = find_track_near(&g_st, ax, ay);
             const BloomSurvTrack *tb = find_track_near(&g_st, bx, by);
@@ -162,6 +162,27 @@ int main(void) {
                  (BLOOM_SURV_ALERT_BIT_HIGH_SPEED | BLOOM_SURV_ALERT_BIT_LOOMING)) != 0u);
     printf("[PASS] High-speed & looming approach alerts verified (mask=0x%02x)\n",
            g_st.global_alert_mask);
+
+    /* Test 4: 1-frame speckle/compression noise rejected (0 confirmed tracks, 0 alerts) */
+    BloomSurvConfig ncfg = {0};
+    ncfg.fps = 30.0f;
+    ncfg.fg_thresh = 28.0f;
+    ncfg.min_blob_pixels = 24u;
+    ncfg.min_confirm_hits = 3u;
+    bloom_surv_init(&g_st, &ncfg);
+    fill_scene_bg(frame, W, H);
+    ASSERT_TRUE(bloom_surv_step_rgba8(&g_st, frame, W, H) == 0u);
+    for (uint32_t f = 1u; f <= 8u; ++f) {
+        fill_scene_bg(frame, W, H);
+        /* Transient 1-frame speckle patches jumping >= 0.35 apart across the scene */
+        float nx = ((f & 1u) != 0u) ? 0.15f : 0.85f;
+        float ny = ((f & 2u) != 0u) ? 0.20f : 0.80f;
+        draw_target_box(frame, W, H, nx, ny, 0.015f, 0.015f, 220u, 220u, 220u);
+        uint32_t c_noise = bloom_surv_step_rgba8(&g_st, frame, W, H);
+        ASSERT_TRUE(c_noise == 0u);
+    }
+    ASSERT_TRUE(g_st.total_alerts == 0u);
+    printf("[PASS] Transient 1-frame noise rejection verified (confirmed=0 alerts=0)\n");
 
     free(frame);
     return 0;

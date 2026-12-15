@@ -1145,6 +1145,52 @@ static bool parse_float4_csv(const char *s, float out[4]) {
     return true;
 }
 
+static void cli_init_klt_eis(BloomKltState *klt, BloomEisState *eis) {
+    BloomKltConfig kcfg;
+    memset(&kcfg, 0, sizeof(kcfg));
+    kcfg.corner_mode = BLOOM_KLT_CORNER_SHITOMASI;
+    kcfg.max_corners = BLOOM_KLT_MAX_CORNERS;
+    kcfg.win_half = 3u;
+    kcfg.max_iters = 10u;
+    kcfg.min_dist = 8.0f;
+    kcfg.min_eig_thresh = 8.0f;
+    kcfg.fast_thresh = 16.0f;
+    kcfg.err_thresh = 35.0f;
+    kcfg.fb_err_thresh = 2.0f;
+    bloom_klt_init(klt, &kcfg);
+
+    BloomEisConfig ecfg;
+    memset(&ecfg, 0, sizeof(ecfg));
+    ecfg.model = BLOOM_EIS_MODEL_RIGID;
+    ecfg.ransac_iters = 64u;
+    ecfg.inlier_thresh = 2.0f;
+    ecfg.smooth_alpha = 0.03f;
+    ecfg.max_shift_px = 48.0f;
+    ecfg.max_rot_rad = 0.15f;
+    ecfg.damping = 0.015f;
+    bloom_eis_init(eis, &ecfg);
+}
+
+static void cli_stabilize_rgba8(BloomKltState *klt, BloomEisState *eis,
+                                uint8_t *gray_buf, const uint8_t *src_rgba,
+                                uint8_t *stab_rgba, uint32_t w, uint32_t h) {
+    if (w == 0u || h == 0u || w > 8192u || h > 8192u) return;
+    if (!bloom_aoi_rgba8_to_gray(src_rgba, w, h, gray_buf)) {
+        memcpy(stab_rgba, src_rgba, (size_t)w * (size_t)h * 4u);
+        return;
+    }
+    (void)bloom_klt_step_gray8(klt, gray_buf, w, h);
+    BloomEisMotion mot;
+    memset(&mot, 0, sizeof(mot));
+    if (bloom_eis_step(eis, klt->corners, klt->num_corners, w, h, &mot) &&
+        mot.valid && mot.inliers >= 6u) {
+        (void)bloom_eis_warp_rgba8(src_rgba, stab_rgba, w, h, mot.stab_inv_2x3,
+                                   BLOOM_EIS_BORDER_CLAMP);
+    } else {
+        memcpy(stab_rgba, src_rgba, (size_t)w * (size_t)h * 4u);
+    }
+}
+
 static int cmd_surveil(int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr,
@@ -1161,13 +1207,14 @@ static int cmd_surveil(int argc, char **argv) {
     BloomSurvConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.fps = 30.0f;
-    cfg.bg_alpha = 0.04f;
-    cfg.fg_thresh = 24.0f;
+    cfg.bg_alpha = 0.035f;
+    cfg.fg_thresh = 32.0f;
     cfg.loiter_sec = 1.5f;
     cfg.abandon_sec = 3.0f;
     cfg.speed_hazard_thresh = 0.45f;
     cfg.max_coast_frames = 8u;
-    cfg.min_blob_pixels = 10u;
+    cfg.min_blob_pixels = 32u;
+    cfg.min_confirm_hits = 3u;
 
     for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
         const char *a = argv[ui];
@@ -1235,25 +1282,31 @@ static int cmd_surveil(int argc, char **argv) {
 
     size_t frame_bytes = (size_t)dec_w * (size_t)dec_h * 4u;
     uint8_t *frame = (uint8_t *)malloc(frame_bytes);
+    uint8_t *stab_frame = (uint8_t *)malloc(frame_bytes);
+    uint8_t *gray_buf = (uint8_t *)malloc((size_t)dec_w * (size_t)dec_h);
+    BloomKltState *klt = (BloomKltState *)calloc(1u, sizeof(BloomKltState));
+    BloomEisState *eis = (BloomEisState *)calloc(1u, sizeof(BloomEisState));
     uint8_t *peak_hud = out_overlay_ppm ? (uint8_t *)malloc(frame_bytes) : NULL;
-    if (!frame || (out_overlay_ppm && !peak_hud)) {
+    if (!frame || !stab_frame || !gray_buf || !klt || !eis || (out_overlay_ppm && !peak_hud)) {
         free(frame);
+        free(stab_frame);
+        free(gray_buf);
+        free(klt);
+        free(eis);
         free(peak_hud);
         return 1;
     }
 
     int pipefd[2];
     if (pipe(pipefd) != 0) {
-        free(frame);
-        free(peak_hud);
+        free(frame); free(stab_frame); free(gray_buf); free(klt); free(eis); free(peak_hud);
         return 1;
     }
     pid_t pid = fork();
     if (pid < 0) {
         close(pipefd[0]);
         close(pipefd[1]);
-        free(frame);
-        free(peak_hud);
+        free(frame); free(stab_frame); free(gray_buf); free(klt); free(eis); free(peak_hud);
         return 1;
     }
     if (pid == 0) {
@@ -1272,6 +1325,7 @@ static int cmd_surveil(int argc, char **argv) {
 
     static BloomSurvState surv_st;
     bloom_surv_init(&surv_st, &cfg);
+    cli_init_klt_eis(klt, eis);
     static BloomSqrTracker sqr_tr;
     bloom_sqr_tracker_init(&sqr_tr, 0.45f, 0.40f, 8u);
 
@@ -1298,11 +1352,12 @@ static int cmd_surveil(int argc, char **argv) {
         }
         if (got < frame_bytes) break;
 
-        uint32_t tr_cnt = bloom_surv_step_rgba8(&surv_st, frame, dec_w, dec_h);
+        cli_stabilize_rgba8(klt, eis, gray_buf, frame, stab_frame, dec_w, dec_h);
+        uint32_t tr_cnt = bloom_surv_step_rgba8(&surv_st, stab_frame, dec_w, dec_h);
         if (tr_cnt > max_conc_tracks) max_conc_tracks = tr_cnt;
 
         uint32_t raw_cnt = 0u;
-        bloom_sqr_detect_and_decode(frame, dec_w, dec_h, &sqr_opts, sqr_raw,
+        bloom_sqr_detect_and_decode(stab_frame, dec_w, dec_h, &sqr_opts, sqr_raw,
                                     BLOOM_SQR_MAX_DETECTIONS, &raw_cnt);
         uint32_t trk_cnt = bloom_sqr_tracker_update(&sqr_tr, sqr_raw, raw_cnt, sqr_sm,
                                                     BLOOM_SQR_MAX_DETECTIONS);
@@ -1312,7 +1367,7 @@ static int cmd_surveil(int argc, char **argv) {
         if (peak_hud && (!has_peak || score >= peak_score)) {
             peak_score = score;
             has_peak = true;
-            memcpy(peak_hud, frame, frame_bytes);
+            memcpy(peak_hud, stab_frame, frame_bytes);
             bloom_surv_draw_hud_rgba8(&surv_st, peak_hud, dec_w, dec_h);
             for (uint32_t i = 0u; i < trk_cnt; ++i) {
                 if (sqr_sm[i].found) {
@@ -1384,6 +1439,10 @@ static int cmd_surveil(int argc, char **argv) {
            sqr_tr.rigidity_tamper ? 1u : 0u);
 
     free(frame);
+    free(stab_frame);
+    free(gray_buf);
+    free(klt);
+    free(eis);
     free(peak_hud);
     return (frames > 0u) ? 0 : 1;
 }
@@ -1441,13 +1500,14 @@ static int cmd_spacetime(int argc, char **argv) {
     BloomSurvConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.fps = 30.0f;
-    cfg.bg_alpha = 0.04f;
-    cfg.fg_thresh = 24.0f;
+    cfg.bg_alpha = 0.035f;
+    cfg.fg_thresh = 32.0f;
     cfg.loiter_sec = 1.5f;
     cfg.abandon_sec = 3.0f;
     cfg.speed_hazard_thresh = 0.45f;
     cfg.max_coast_frames = 8u;
-    cfg.min_blob_pixels = 10u;
+    cfg.min_blob_pixels = 32u;
+    cfg.min_confirm_hits = 3u;
 
     for (int i = 0; i < argc; ++i) {
         if (strcmp(argv[i], "--out-mp4") == 0 && i + 1 < argc) {
@@ -1511,14 +1571,18 @@ static int cmd_spacetime(int argc, char **argv) {
     size_t pip_bytes = (size_t)dec_w * (size_t)dec_h * 4u;
     size_t gray_bytes = (size_t)dec_w * (size_t)dec_h;
     uint8_t *pip_ring = (uint8_t *)malloc(pip_bytes * (size_t)max_in_frames);
+    uint8_t *stab_buf = (uint8_t *)malloc(pip_bytes);
     BloomSt4Volume *vol = (BloomSt4Volume *)calloc(1u, sizeof(BloomSt4Volume));
     BloomKltState *klt = (BloomKltState *)calloc(1u, sizeof(BloomKltState));
+    BloomEisState *eis = (BloomEisState *)calloc(1u, sizeof(BloomEisState));
     uint8_t *gray_buf = (uint8_t *)malloc(gray_bytes);
     uint8_t *out_rgba = (uint8_t *)malloc((size_t)out_w * (size_t)out_h * 4u);
-    if (!pip_ring || !vol || !klt || !gray_buf || !out_rgba) {
+    if (!pip_ring || !stab_buf || !vol || !klt || !eis || !gray_buf || !out_rgba) {
         free(pip_ring);
+        free(stab_buf);
         free(vol);
         free(klt);
+        free(eis);
         free(gray_buf);
         free(out_rgba);
         return 1;
@@ -1530,13 +1594,13 @@ static int cmd_spacetime(int argc, char **argv) {
 
     int pipe_in[2];
     if (pipe(pipe_in) != 0) {
-        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
+        free(pip_ring); free(stab_buf); free(vol); free(klt); free(eis); free(gray_buf); free(out_rgba);
         return 1;
     }
     pid_t dec_pid = fork();
     if (dec_pid < 0) {
         close(pipe_in[0]); close(pipe_in[1]);
-        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
+        free(pip_ring); free(stab_buf); free(vol); free(klt); free(eis); free(gray_buf); free(out_rgba);
         return 1;
     }
     if (dec_pid == 0) {
@@ -1555,18 +1619,7 @@ static int cmd_spacetime(int argc, char **argv) {
 
     static BloomSurvState surv_st;
     bloom_surv_init(&surv_st, &cfg);
-    BloomKltConfig kcfg;
-    memset(&kcfg, 0, sizeof(kcfg));
-    kcfg.corner_mode = BLOOM_KLT_CORNER_SHITOMASI;
-    kcfg.max_corners = BLOOM_KLT_MAX_CORNERS;
-    kcfg.win_half = 3u;
-    kcfg.max_iters = 10u;
-    kcfg.min_dist = 8.0f;
-    kcfg.min_eig_thresh = 8.0f;
-    kcfg.fast_thresh = 16.0f;
-    kcfg.err_thresh = 35.0f;
-    kcfg.fb_err_thresh = 2.0f;
-    bloom_klt_init(klt, &kcfg);
+    cli_init_klt_eis(klt, eis);
 
     bloom_st4_init(vol);
     bloom_st4_set_overlay(vol,
@@ -1592,15 +1645,10 @@ static int cmd_spacetime(int argc, char **argv) {
         }
         if (got < pip_bytes) break;
 
-        for (size_t p = 0u; p < gray_bytes; ++p) {
-            uint32_t yv = ((uint32_t)dst[p * 4u + 0u] * 77u +
-                           (uint32_t)dst[p * 4u + 1u] * 150u +
-                           (uint32_t)dst[p * 4u + 2u] * 29u) >> 8u;
-            gray_buf[p] = (uint8_t)(yv > 255u ? 255u : yv);
-        }
+        cli_stabilize_rgba8(klt, eis, gray_buf, dst, stab_buf, dec_w, dec_h);
+        memcpy(dst, stab_buf, pip_bytes);
 
         (void)bloom_surv_step_rgba8(&surv_st, dst, dec_w, dec_h);
-        (void)bloom_klt_step_gray8(klt, gray_buf, dec_w, dec_h);
 
         float tn = (float)n_vid / (float)(max_in_frames > 1u ? (max_in_frames - 1u) : 1u);
         (void)bloom_st4_push_surv_frame(vol, &surv_st, tn);
@@ -1642,13 +1690,13 @@ static int cmd_spacetime(int argc, char **argv) {
     int pipe_out[2];
     if (pipe(pipe_out) != 0 || n_vid == 0u) {
         if (n_vid > 0u) { close(pipe_out[0]); close(pipe_out[1]); }
-        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
+        free(pip_ring); free(stab_buf); free(vol); free(klt); free(eis); free(gray_buf); free(out_rgba);
         return 1;
     }
     pid_t enc_pid = fork();
     if (enc_pid < 0) {
         close(pipe_out[0]); close(pipe_out[1]);
-        free(pip_ring); free(vol); free(klt); free(gray_buf); free(out_rgba);
+        free(pip_ring); free(stab_buf); free(vol); free(klt); free(eis); free(gray_buf); free(out_rgba);
         return 1;
     }
     if (enc_pid == 0) {
@@ -1701,8 +1749,10 @@ static int cmd_spacetime(int argc, char **argv) {
            n_vid, out_frames, out_w, out_h, vol->num_samples, vol->num_fibers, vol->num_slices, cpa_cnt, out_mp4);
 
     free(pip_ring);
+    free(stab_buf);
     free(vol);
     free(klt);
+    free(eis);
     free(gray_buf);
     free(out_rgba);
     return (enc_ok && WIFEXITED(st_enc) && WEXITSTATUS(st_enc) == 0) ? 0 : 1;

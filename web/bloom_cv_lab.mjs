@@ -203,9 +203,15 @@ async function boot() {
       frameNum++;
       if (frameNum % 90 === 0) resetCv();
     }
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   };
-  requestAnimationFrame(tick);
+  let rafId = requestAnimationFrame(tick);
+  window.addEventListener("pagehide", () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  });
 }
 
 boot();

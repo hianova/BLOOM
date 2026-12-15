@@ -139,7 +139,7 @@ uint32_t bloom_st4_push_surv_frame(BloomSt4Volume *vol, const BloomSurvState *su
     uint32_t added = 0u;
     for (uint32_t i = 0u; i < BLOOM_SURV_MAX_TRACKS; ++i) {
         const BloomSurvTrack *tr = &surv->tracks[i];
-        if (!tr->active) continue;
+        if (!tr->active || !tr->confirmed) continue;
         if (vol->num_samples >= BLOOM_ST4_MAX_SAMPLES) break;
         BloomSt4Sample *s = &vol->samples[vol->num_samples++];
         s->x = st4_clampf(tr->cx, 0.0f, 1.0f);
@@ -171,7 +171,7 @@ uint32_t bloom_st4_push_surv_stereo_frame(BloomSt4Volume *vol,
 
     for (uint32_t i = 0u; i < BLOOM_SURV_MAX_TRACKS; ++i) {
         const BloomSurvTrack *tr = &surv->tracks[i];
-        if (!tr->active) continue;
+        if (!tr->active || !tr->confirmed) continue;
         if (vol->num_samples >= BLOOM_ST4_MAX_SAMPLES) break;
 
         float x0f = st4_clampf(tr->cx - 0.30f * tr->w, 0.0f, 1.0f);
