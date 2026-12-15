@@ -1,4 +1,5 @@
 #include "bloom.h"
+#include "bloom_vision.h"
 
 #include <libgen.h>
 #include <mach-o/dyld.h>
@@ -75,6 +76,7 @@ static void print_usage(const char *argv0) {
         "  targets                List discoverable build/test/demo targets\n"
         "  selftest               Run integrated C17 + Metal 3 headless render/grounding selftest\n"
         "  render <scene.json>    Headless offline render to PNG / PPM / MP4 / WAV / Grounded QA (--view quad|front|top|iso)\n"
+        "  track <video> --scene  Track 3D objects in MP4 via GPU BloomVision and emit SOUND video_trace JSON\n"
         "  lint <scene.json>      Deterministic GPU-grounded UI/3D lint (0-token stdout on clean scenes)\n"
         "  preview <scene.json>   Interactive Cocoa + Metal 3 hot-reload preview window\n"
         "  run <target> [args...] Execute a discovered test/demo binary in the build directory\n",
@@ -462,6 +464,57 @@ static int cmd_lint(int argc, char **argv) {
     return fail ? 1 : 0;
 }
 
+static int cmd_track(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: bloom track <video.mp4> --scene <scene.bscene.json> --out-trace <trace.json>\n"
+                "                   [--width W] [--height H] [--max-frames N] [--iou-thresh F] [--v-max V] [--a-max A]\n");
+        return 2;
+    }
+    const char *input_path = NULL;
+    BloomVideoTrackOpts opts = {0};
+    for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
+        const char *a = argv[ui];
+        if (strcmp(a, "--scene") == 0 && ui + 1u < (size_t)argc) {
+            opts.scene_json = argv[++ui];
+        } else if (strcmp(a, "--out-trace") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_trace_json = argv[++ui];
+        } else if (strcmp(a, "--width") == 0 && ui + 1u < (size_t)argc) {
+            opts.width = parse_u32_clamped(argv[++ui], 640u, 64u, 7680u);
+        } else if (strcmp(a, "--height") == 0 && ui + 1u < (size_t)argc) {
+            opts.height = parse_u32_clamped(argv[++ui], 360u, 64u, 4320u);
+        } else if (strcmp(a, "--max-frames") == 0 && ui + 1u < (size_t)argc) {
+            opts.max_frames = parse_u32_clamped(argv[++ui], 60u, 1u, 256u);
+        } else if (strcmp(a, "--iou-thresh") == 0 && ui + 1u < (size_t)argc) {
+            opts.iou_thresh = (float)strtod(argv[++ui], NULL);
+        } else if (strcmp(a, "--v-max") == 0 && ui + 1u < (size_t)argc) {
+            opts.v_max = (float)strtod(argv[++ui], NULL);
+        } else if (strcmp(a, "--a-max") == 0 && ui + 1u < (size_t)argc) {
+            opts.a_max = (float)strtod(argv[++ui], NULL);
+        } else if (a[0] != '-' && !input_path) {
+            input_path = a;
+        } else {
+            fprintf(stderr, "Unknown or incomplete track option: %s\n", a);
+            return 2;
+        }
+    }
+    opts.input_path = input_path;
+    if (!opts.input_path || !opts.scene_json || !opts.out_trace_json) {
+        fprintf(stderr, "Usage: bloom track <video.mp4> --scene <scene.bscene.json> --out-trace <trace.json>\n");
+        return 2;
+    }
+
+    BloomVideoTrackStats st = {0};
+    if (!bloom_vision_track_video(&opts, &st)) {
+        fprintf(stderr, "[BLOOM track] Failed for '%s'\n", opts.input_path);
+        return 1;
+    }
+    printf("BLOOM TRACK OK: frames=%u objs=%u samples=%u occluded=%u edges=%u mean_gpu_ms=%.3f out=%s\n",
+           st.frames_processed, st.tracked_objects, st.tracked_samples,
+           st.occluded_samples, st.edges_emitted, st.mean_gpu_ms, opts.out_trace_json);
+    return 0;
+}
+
 static int cmd_preview(int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr, "Usage: bloom preview <scene.bscene.json> [--width W] [--height H]\n");
@@ -511,6 +564,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "render") == 0) {
         return cmd_render(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "track") == 0) {
+        return cmd_track(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "lint") == 0) {
         return cmd_lint(argc - 2, argv + 2);

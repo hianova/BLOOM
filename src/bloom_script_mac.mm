@@ -12,6 +12,7 @@
 #include "bloom_scene.h"
 #include "bloom_script.h"
 #include "bloom_sdk.h"
+#include "bloom_vision.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,15 @@ struct ScriptAudioCue {
     BloomAudioEvent ev;
 };
 
+struct ScriptEntityMeta {
+    std::string id;
+    uint16_t    tpl_id = 0u;
+    float       init_pos[3]{};
+    float       hint_scale = 1.0f;
+    float       radius = 0.5f;
+    bool        is_plane = false;
+};
+
 struct LoadedScriptScene {
     uint32_t vp_w = 1280u;
     uint32_t vp_h = 720u;
@@ -46,6 +56,7 @@ struct LoadedScriptScene {
     float orbit_deg_per_sec = 0.0f;
     std::vector<ScriptBurstCue> vfx_cues;
     std::vector<ScriptAudioCue> audio_cues;
+    std::vector<ScriptEntityMeta> entities;
 };
 
 static std::string jstr(id obj, const char *fb = "") {
@@ -157,6 +168,7 @@ static bool populate_scene_from_json(const char *json_path, BloomGpu *gpu, Bloom
     bloom_timeline_clear(scene);
     out_meta->vfx_cues.clear();
     out_meta->audio_cues.clear();
+    out_meta->entities.clear();
 
     if ([root[@"viewport"] isKindOfClass:[NSDictionary class]]) {
         NSDictionary *vp = root[@"viewport"];
@@ -268,6 +280,8 @@ static bool populate_scene_from_json(const char *json_path, BloomGpu *gpu, Bloom
         uint16_t tpl_id = 0u;
         float    center[3]{};
         float    scale[3]{1.0f, 1.0f, 1.0f};
+        bool     is_plane = false;
+        float    radius = 0.5f;
     };
     std::unordered_map<std::string, AssetTpl> asset_map;
     if ([root[@"assets"] isKindOfClass:[NSArray class]]) {
@@ -315,6 +329,8 @@ static bool populate_scene_from_json(const char *json_path, BloomGpu *gpu, Bloom
             AssetTpl tpl{};
             tpl.tpl_id = bloom_mb_commit_template(&mb, scene, aid.c_str(), tpl.center, tpl.scale);
             bloom_mb_free(&mb);
+            tpl.is_plane = (akind == "plane");
+            tpl.radius = std::max({tpl.scale[0], tpl.scale[1], tpl.scale[2]}) * 1.48f;
             if (tpl.tpl_id != UINT16_MAX) asset_map[aid] = tpl;
         }
     }
@@ -351,6 +367,16 @@ static bool populate_scene_from_json(const char *json_path, BloomGpu *gpu, Bloom
                 } else if (bloom_scene_get_materials(scene, nullptr) > 0u) {
                     bloom_scene_set_object_vtx_mat(scene, oh, true);
                 }
+                ScriptEntityMeta em{};
+                em.id = oid;
+                em.tpl_id = it->second.tpl_id;
+                em.init_pos[0] = pos[0];
+                em.init_pos[1] = pos[1];
+                em.init_pos[2] = pos[2];
+                em.hint_scale = (sc[0] + sc[1] + sc[2]) / 3.0f;
+                em.radius = std::max(0.1f, it->second.radius * ((u_sc[0] + u_sc[1] + u_sc[2]) / 3.0f));
+                em.is_plane = it->second.is_plane;
+                out_meta->entities.push_back(em);
             }
         }
     }
@@ -997,4 +1023,306 @@ int bloom_script_preview_file(const char *json_path, uint32_t width, uint32_t he
     uint32_t h = (height > 0u) ? height : 720u;
     BloomHostCallbacks cbs{pv_init, pv_frame, pv_input, pv_shutdown, &app};
     return bloom_host_run_cocoa("BLOOM Declarative Scene Preview", w, h, &cbs);
+}
+
+static bool decode_video_with_ffmpeg(const char *video_path, uint32_t w, uint32_t h,
+                                     uint32_t max_frames, std::vector<uint8_t> *out_rgba,
+                                     uint32_t *out_frames) {
+    if (!video_path || !out_rgba || !out_frames || w < 64u || h < 64u || max_frames == 0u) {
+        return false;
+    }
+    char scale_f[64], mf_s[32];
+    snprintf(scale_f, sizeof(scale_f), "scale=%u:%u", w, h);
+    snprintf(mf_s, sizeof(mf_s), "%u", max_frames);
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]); close(pipefd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        const char *args[] = {
+            "ffmpeg", "-v", "error", "-i", video_path,
+            "-vf", scale_f, "-frames:v", mf_s,
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-", nullptr
+        };
+        execvp("ffmpeg", const_cast<char *const *>(args));
+        _exit(127);
+    }
+
+    close(pipefd[1]);
+    out_rgba->clear();
+    const size_t frame_bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t buf[65536];
+    for (;;) {
+        ssize_t n = read(pipefd[0], buf, sizeof(buf));
+        if (n < 0) {
+            close(pipefd[0]);
+            int st = 0;
+            waitpid(pid, &st, 0);
+            return false;
+        }
+        if (n == 0) break;
+        out_rgba->insert(out_rgba->end(), buf, buf + n);
+    }
+    close(pipefd[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return false;
+    uint32_t nframes = (uint32_t)(out_rgba->size() / frame_bytes);
+    if (nframes == 0u) return false;
+    out_rgba->resize((size_t)nframes * frame_bytes);
+    *out_frames = nframes;
+    return true;
+}
+
+bool bloom_vision_track_video(const BloomVideoTrackOpts *opts, BloomVideoTrackStats *out_stats) {
+    if (!opts || !opts->scene_json || !opts->input_path || !opts->out_trace_json) return false;
+    BloomVideoTrackStats st{};
+
+    BloomGpu *gpu = bloom_gpu_create(nullptr, nullptr);
+    if (!gpu) return false;
+    BloomScene *scene = bloom_scene_create();
+    if (!scene) {
+        bloom_gpu_destroy(gpu);
+        return false;
+    }
+
+    LoadedScriptScene meta{};
+    if (!populate_scene_from_json(opts->scene_json, gpu, scene, &meta)) {
+        bloom_scene_destroy(scene);
+        bloom_gpu_destroy(gpu);
+        return false;
+    }
+
+    uint32_t w = (opts->width >= 64u) ? opts->width : meta.vp_w;
+    uint32_t h = (opts->height >= 64u) ? opts->height : meta.vp_h;
+    uint32_t max_frames = (opts->max_frames > 0u) ? opts->max_frames : 60u;
+    float iou_thresh = (opts->iou_thresh > 0.0f) ? opts->iou_thresh : 0.18f;
+    float v_max = (opts->v_max > 0.0f) ? opts->v_max : 1.5f;
+    float a_max = (opts->a_max > 0.0f) ? opts->a_max : 1.0f;
+
+    std::vector<ScriptEntityMeta> targets;
+    for (const auto &em : meta.entities) {
+        if (!em.is_plane) targets.push_back(em);
+    }
+    if (targets.empty()) targets = meta.entities;
+    if (targets.empty()) {
+        bloom_scene_destroy(scene);
+        bloom_gpu_destroy(gpu);
+        return false;
+    }
+    if (targets.size() > 8u) targets.resize(8u);
+    uint32_t sample_cap = 240u / (uint32_t)targets.size();
+    max_frames = std::min(max_frames, std::max(1u, sample_cap));
+
+    std::vector<uint8_t> all_rgba;
+    uint32_t nframes = 0u;
+    if (!decode_video_with_ffmpeg(opts->input_path, w, h, max_frames, &all_rgba, &nframes)) {
+        bloom_scene_destroy(scene);
+        bloom_gpu_destroy(gpu);
+        return false;
+    }
+
+    struct TrackerCtx {
+        ScriptEntityMeta meta;
+        BloomVision *vis = nullptr;
+        float hint[3]{};
+        float prev_pos[3]{};
+        float prev_vel[3]{};
+        bool has_prev = false;
+        bool in_occlusion = false;
+        uint32_t enter_node = 0u;
+        uint16_t enter_tpl = 0u;
+    };
+    std::vector<TrackerCtx> trackers(targets.size());
+    for (size_t i = 0u; i < targets.size(); ++i) {
+        trackers[i].meta = targets[i];
+        memcpy(trackers[i].hint, targets[i].init_pos, 12u);
+        trackers[i].vis = bloom_vision_create(nullptr);
+        if (!trackers[i].vis ||
+            !bloom_vision_register_from_scene(trackers[i].vis, scene, targets[i].tpl_id,
+                                              targets[i].id.c_str())) {
+            for (size_t j = 0u; j <= i; ++j) {
+                if (trackers[j].vis) bloom_vision_destroy(trackers[j].vis);
+            }
+            bloom_scene_destroy(scene);
+            bloom_gpu_destroy(gpu);
+            return false;
+        }
+        bloom_vision_set_hint_scale(trackers[i].vis, targets[i].hint_scale);
+    }
+
+    struct TraceSampleOut {
+        uint32_t frame_idx, obj_id, template_id;
+        int64_t px, py, pz, vx, vy, vz, radius_q16, iou_q16, inv_q16;
+        const char *b4;
+    };
+    struct TraceEdgeOut {
+        uint32_t src, dst;
+        uint8_t shift_z4;
+        uint64_t drift_weight;
+    };
+    std::vector<TraceSampleOut> samples;
+    std::vector<TraceEdgeOut> edges;
+    uint32_t next_sheaf_node = 0u;
+    uint32_t occluded_cnt = 0u;
+    double sum_gpu_ms = 0.0;
+    uint32_t gpu_calls = 0u;
+
+    uint32_t fps = std::max(1u, meta.fps);
+    float dt = 1.0f / (float)fps;
+    const float kDegToRad = 3.14159265359f / 180.0f;
+    const size_t frame_bytes = (size_t)w * (size_t)h * 4u;
+    uint64_t stream_hash = UINT64_C(14695981039346656037);
+
+    auto to_q16 = [](double x) -> int64_t {
+        return (int64_t)llround(x * 65536.0);
+    };
+
+    for (uint32_t f = 0u; f < nframes; ++f) {
+        const uint8_t *frame_px = all_rgba.data() + (size_t)f * frame_bytes;
+        for (size_t b = 0u; b < frame_bytes; b += 64u) {
+            stream_hash ^= (uint64_t)frame_px[b];
+            stream_hash *= UINT64_C(1099511628211);
+        }
+        if (f > 0u) {
+            bloom_timeline_step(scene, dt);
+            if (fabsf(meta.orbit_deg_per_sec) > 1e-4f || meta.cam_ctrl.trauma > 1e-4f) {
+                meta.cam_ctrl.yaw += meta.orbit_deg_per_sec * kDegToRad * dt;
+                meta.cam_ctrl.target_yaw = meta.cam_ctrl.yaw;
+                BloomCamera c = bloom_cam_step(&meta.cam_ctrl, dt);
+                bloom_scene_set_camera(scene, &c);
+            }
+        }
+        BloomCamera cam = bloom_scene_get_camera(scene);
+
+        for (size_t ti = 0u; ti < trackers.size(); ++ti) {
+            TrackerCtx &tc = trackers[ti];
+            BloomVisionMatch match{};
+            float sr = tc.in_occlusion ? 1.25f : 0.75f;
+            bloom_vision_localize_rgba8(tc.vis, frame_px, w, h, &cam, tc.hint, sr, &match);
+            sum_gpu_ms += match.gpu_ms;
+            gpu_calls++;
+
+            bool vis_ok = (match.iou >= iou_thresh);
+            TraceSampleOut s{};
+            s.frame_idx = f;
+            s.obj_id = (uint32_t)ti;
+            s.template_id = vis_ok ? (uint32_t)match.template_id : (uint32_t)tc.meta.tpl_id;
+            s.radius_q16 = to_q16((double)tc.meta.radius);
+            s.iou_q16 = to_q16((double)match.iou);
+            s.inv_q16 = to_q16((double)tc.meta.radius + (double)tc.meta.hint_scale);
+
+            if (vis_ok) {
+                s.b4 = "TRUE";
+                s.px = to_q16((double)match.pos[0]);
+                s.py = to_q16((double)match.pos[1]);
+                s.pz = to_q16((double)match.pos[2]);
+                if (tc.has_prev) {
+                    tc.prev_vel[0] = match.pos[0] - tc.prev_pos[0];
+                    tc.prev_vel[1] = match.pos[1] - tc.prev_pos[1];
+                    tc.prev_vel[2] = match.pos[2] - tc.prev_pos[2];
+                }
+                s.vx = to_q16((double)tc.prev_vel[0]);
+                s.vy = to_q16((double)tc.prev_vel[1]);
+                s.vz = to_q16((double)tc.prev_vel[2]);
+                memcpy(tc.prev_pos, match.pos, 12u);
+                tc.hint[0] = match.pos[0] + tc.prev_vel[0];
+                tc.hint[1] = match.pos[1] + tc.prev_vel[1];
+                tc.hint[2] = match.pos[2] + tc.prev_vel[2];
+                if (tc.in_occlusion && edges.size() + 2u <= 32u && next_sheaf_node + 1u < 32u) {
+                    uint32_t exit_node = next_sheaf_node++;
+                    uint8_t sh = (match.template_id == tc.enter_tpl) ? 0u : 1u;
+                    edges.push_back({tc.enter_node, exit_node, sh, 0u});
+                    edges.push_back({exit_node, tc.enter_node, 0u, (sh != 0u) ? 1u : 0u});
+                    tc.in_occlusion = false;
+                }
+                tc.has_prev = true;
+            } else {
+                s.b4 = "BOT";
+                occluded_cnt++;
+                s.px = to_q16((double)tc.hint[0]);
+                s.py = to_q16((double)tc.hint[1]);
+                s.pz = to_q16((double)tc.hint[2]);
+                if (tc.has_prev && !tc.in_occlusion && next_sheaf_node + 1u < 32u) {
+                    tc.in_occlusion = true;
+                    tc.enter_node = next_sheaf_node++;
+                    tc.enter_tpl = tc.meta.tpl_id;
+                }
+                tc.hint[0] += tc.prev_vel[0];
+                tc.hint[1] += tc.prev_vel[1];
+                tc.hint[2] += tc.prev_vel[2];
+            }
+            samples.push_back(s);
+        }
+    }
+
+    for (auto &tc : trackers) {
+        if (tc.in_occlusion && edges.size() + 1u <= 32u && next_sheaf_node + 1u < 32u) {
+            uint32_t ghost_node = next_sheaf_node++;
+            edges.push_back({tc.enter_node, ghost_node, 2u, 1u});
+        }
+        bloom_vision_destroy(tc.vis);
+    }
+
+    FILE *fp = fopen(opts->out_trace_json, "wb");
+    bool write_ok = false;
+    if (fp) {
+        fprintf(fp, "{\n");
+        fprintf(fp, "  \"schema\": \"sound.video_trace/v1\",\n");
+        fprintf(fp, "  \"seed\": %llu,\n", (unsigned long long)stream_hash);
+        fprintf(fp, "  \"total_frames\": %u,\n", nframes);
+        fprintf(fp, "  \"covered_frames\": %u,\n", nframes);
+        fprintf(fp, "  \"v_max_q16\": %lld,\n", (long long)to_q16((double)v_max));
+        fprintf(fp, "  \"a_max_q16\": %lld,\n", (long long)to_q16((double)a_max));
+        fprintf(fp, "  \"eps_q16\": %lld,\n", (long long)to_q16(0.35));
+        fprintf(fp, "  \"inv_tol_q16\": %lld,\n", (long long)to_q16(0.125));
+        fprintf(fp, "  \"min_iou_q16\": %lld,\n", (long long)to_q16((double)iou_thresh));
+        fprintf(fp, "  \"escape_hatch\": false,\n");
+        fprintf(fp, "  \"samples\": [\n");
+        for (size_t i = 0u; i < samples.size(); ++i) {
+            const auto &s = samples[i];
+            fprintf(fp,
+                    "    {\"frame_idx\":%u,\"obj_id\":%u,\"template_id\":%u,"
+                    "\"pos_x\":%lld,\"pos_y\":%lld,\"pos_z\":%lld,"
+                    "\"vel_x\":%lld,\"vel_y\":%lld,\"vel_z\":%lld,"
+                    "\"radius_q16\":%lld,\"iou_q16\":%lld,\"invariant_q16\":%lld,"
+                    "\"visible_b4\":\"%s\"}%s\n",
+                    s.frame_idx, s.obj_id, s.template_id, (long long)s.px, (long long)s.py,
+                    (long long)s.pz, (long long)s.vx, (long long)s.vy, (long long)s.vz,
+                    (long long)s.radius_q16, (long long)s.iou_q16, (long long)s.inv_q16, s.b4,
+                    (i + 1u < samples.size()) ? "," : "");
+        }
+        fprintf(fp, "  ],\n");
+        fprintf(fp, "  \"edges\": [\n");
+        for (size_t i = 0u; i < edges.size(); ++i) {
+            const auto &e = edges[i];
+            fprintf(fp,
+                    "    {\"src\":%u,\"dst\":%u,\"shift_z4\":%u,\"drift_weight\":%llu}%s\n",
+                    e.src, e.dst, (unsigned)e.shift_z4, (unsigned long long)e.drift_weight,
+                    (i + 1u < edges.size()) ? "," : "");
+        }
+        fprintf(fp, "  ]\n");
+        fprintf(fp, "}\n");
+        write_ok = (ferror(fp) == 0);
+        if (fclose(fp) != 0) write_ok = false;
+    }
+
+    bloom_scene_destroy(scene);
+    bloom_gpu_destroy(gpu);
+
+    st.frames_processed = nframes;
+    st.tracked_objects = (uint32_t)targets.size();
+    st.tracked_samples = (uint32_t)samples.size();
+    st.occluded_samples = occluded_cnt;
+    st.edges_emitted = (uint32_t)edges.size();
+    st.mean_gpu_ms = (gpu_calls > 0u) ? (sum_gpu_ms / (double)gpu_calls) : 0.0;
+    if (out_stats) *out_stats = st;
+    return write_ok;
 }

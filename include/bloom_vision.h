@@ -53,6 +53,33 @@ bool bloom_vision_localize_rgba8(BloomVision *v, const uint8_t *rgba8_pixels,
 /** Minimum maxTotalThreadsPerThreadgroup across all Compute PSOs (Gate: == 1024 on M1). */
 uint32_t bloom_vision_get_max_tg(const BloomVision *v);
 
+/** Set uniform hint scale for subsequent bloom_vision_localize_rgba8 searches (default 1.0f). */
+void bloom_vision_set_hint_scale(BloomVision *v, float scale);
+
+typedef struct {
+    const char *scene_json;
+    const char *input_path;
+    const char *out_trace_json;
+    uint32_t    width;
+    uint32_t    height;
+    uint32_t    max_frames;
+    float       iou_thresh;
+    float       v_max;
+    float       a_max;
+} BloomVideoTrackOpts;
+
+typedef struct {
+    uint32_t frames_processed;
+    uint32_t tracked_objects;
+    uint32_t tracked_samples;
+    uint32_t occluded_samples;
+    uint32_t edges_emitted;
+    double   mean_gpu_ms;
+} BloomVideoTrackStats;
+
+/** Track registered 3D scene objects across an MP4 or frame sequence and emit SOUND video_trace JSON. */
+bool bloom_vision_track_video(const BloomVideoTrackOpts *opts, BloomVideoTrackStats *out_stats);
+
 #ifdef __cplusplus
 }
 #endif

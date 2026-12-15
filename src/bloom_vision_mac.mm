@@ -74,6 +74,7 @@ struct BloomVision {
     std::vector<RegisteredTpl> tpls;
     bool geom_dirty = false;
     uint32_t max_tg = 0u;
+    float hint_scale = 1.0f;
 };
 
 static id<MTLComputePipelineState> make_vis_cpso(id<MTLDevice> dev, id<MTLLibrary> lib, const char *fn) {
@@ -195,6 +196,12 @@ void bloom_vision_destroy(BloomVision *v) {
 
 uint32_t bloom_vision_get_max_tg(const BloomVision *v) {
     return v ? v->max_tg : 0u;
+}
+
+void bloom_vision_set_hint_scale(BloomVision *v, float scale) {
+    if (v && scale > 0.01f && scale < 100.0f) {
+        v->hint_scale = scale;
+    }
 }
 
 bool bloom_vision_register_template_mesh(BloomVision *v, uint16_t template_id, const char *name,
@@ -400,13 +407,22 @@ bool bloom_vision_localize_rgba8(BloomVision *v, const uint8_t *rgba8_pixels,
     float ry = cy_ndc / focal;
 
     float z_min = 3.70f, z_max = 4.80f;
+    float hr_x = rx, hr_y = ry;
+    float sr_lat = 0.07f;
     if (hint_pos) {
-        float hd = (hint_pos[0] - cam->pos[0]) * cf[0] +
-                     (hint_pos[1] - cam->pos[1]) * cf[1] +
-                     (hint_pos[2] - cam->pos[2]) * cf[2];
+        float dhx = hint_pos[0] - cam->pos[0];
+        float dhy = hint_pos[1] - cam->pos[1];
+        float dhz = hint_pos[2] - cam->pos[2];
+        float hd = dhx * cf[0] + dhy * cf[1] + dhz * cf[2];
         float sr = search_radius > 0.1f ? search_radius : 0.65f;
         z_min = std::max(0.6f, hd - sr);
         z_max = hd + sr;
+        if (hd > 0.25f) {
+            float inv_d = 1.0f / hd;
+            hr_x = (dhx * cr[0] + dhy * cr[1] + dhz * cr[2]) * inv_d;
+            hr_y = (dhx * cu[0] + dhy * cu[1] + dhz * cu[2]) * inv_d;
+        }
+        sr_lat = std::min(0.45f, sr * 0.35f);
     }
 
     std::mt19937 rng(42u);
@@ -418,13 +434,16 @@ bool bloom_vision_localize_rgba8(BloomVision *v, const uint8_t *rgba8_pixels,
         float syaw = -0.80f + (float(lh % 8u) / 7.0f) * 1.60f;
         float spitch = -0.60f + (float((lh / 8u) % 4u) / 3.0f) * 1.20f;
         float sroll = ((lh / 32u) == 0u) ? -0.18f : 0.18f;
-        std::uniform_real_distribution<float> dz(z_min, z_max), dj(-0.07f, 0.07f),
+        float use_jit = (hint_pos && ((lh & 1u) == 0u)) ? sr_lat : 0.07f;
+        std::uniform_real_distribution<float> dz(z_min, z_max), dj(-use_jit, use_jit),
             dja(-0.14f, 0.14f), dr(-0.16f, 0.16f), dd(0.0f, 1.5f);
         float z_c = dz(rng);
-        float px = cam->pos[0] + z_c * (cr[0] * rx + cu[0] * ry + cf[0]) + (cr[0] * dj(rng) + cu[0] * dj(rng));
-        float py = cam->pos[1] + z_c * (cr[1] * rx + cu[1] * ry + cf[1]) + (cr[1] * dj(rng) + cu[1] * dj(rng));
-        float pz = cam->pos[2] + z_c * (cr[2] * rx + cu[2] * ry + cf[2]) + (cr[2] * dj(rng) + cu[2] * dj(rng));
-        hy[h] = {px, py, pz, syaw + dja(rng), spitch + dja(rng), sroll + dr(rng), 1.0f,
+        float ux = (hint_pos && ((lh & 1u) == 0u)) ? hr_x : rx;
+        float uy = (hint_pos && ((lh & 1u) == 0u)) ? hr_y : ry;
+        float px = cam->pos[0] + z_c * (cr[0] * ux + cu[0] * uy + cf[0]) + (cr[0] * dj(rng) + cu[0] * dj(rng));
+        float py = cam->pos[1] + z_c * (cr[1] * ux + cu[1] * uy + cf[1]) + (cr[1] * dj(rng) + cu[1] * dj(rng));
+        float pz = cam->pos[2] + z_c * (cr[2] * ux + cu[2] * uy + cf[2]) + (cr[2] * dj(rng) + cu[2] * dj(rng));
+        hy[h] = {px, py, pz, syaw + dja(rng), spitch + dja(rng), sroll + dr(rng), v->hint_scale,
                  v->tpls[t_idx].has_dof ? dd(rng) : 0.0f,
                  0.0f, 0.0f, 0.0f, 0.0f, t_idx, 0u, 0u, 0u};
     }
