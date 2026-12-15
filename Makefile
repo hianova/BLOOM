@@ -14,7 +14,7 @@ FRAMEWORKS = -framework Metal -framework QuartzCore -framework Cocoa -framework 
 BUILD_DIR = build
 LEAN_DIR = $(BUILD_DIR)/lean
 LEAN_MOD = $(LEAN_DIR)/BloomInvariants.olean
-CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o
+CORE_OBJS = $(BUILD_DIR)/bloom_bobj.o $(BUILD_DIR)/bloom_scene.o $(BUILD_DIR)/bloom_sdk.o $(BUILD_DIR)/bloom_ui_kit.o $(BUILD_DIR)/bloom_gesture.o $(BUILD_DIR)/bloom_camera.o $(BUILD_DIR)/bloom_stream.o $(BUILD_DIR)/bloom_wire.o $(BUILD_DIR)/bloom_mesh_builder.o $(BUILD_DIR)/bloom_audio_mac.o $(BUILD_DIR)/bloom_analyze.o
 MAC_OBJS = $(BUILD_DIR)/bloom_atlas_mac.o $(BUILD_DIR)/bloom_metal.o $(BUILD_DIR)/bloom_vision_mac.o $(BUILD_DIR)/bloom_host_mac.o $(BUILD_DIR)/bloom_script_mac.o
 EMBED_HDR = $(BUILD_DIR)/bloom_embedded_shaders.h
 LIB_BLOOM = $(BUILD_DIR)/libbloom.a
@@ -108,6 +108,10 @@ $(BUILD_DIR)/bloom_mesh_builder.o: src/bloom_mesh_builder.c include/bloom_mesh_b
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/bloom_audio_mac.o: src/bloom_audio_mac.c include/bloom_audio.h Makefile
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bloom_analyze.o: src/bloom_analyze.c include/bloom_analyze.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 

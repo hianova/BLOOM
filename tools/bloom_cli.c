@@ -77,6 +77,7 @@ static void print_usage(const char *argv0) {
         "  selftest               Run integrated C17 + Metal 3 headless render/grounding selftest\n"
         "  render <scene.json>    Headless offline render to PNG / PPM / MP4 / WAV / Grounded QA (--view quad|front|top|iso)\n"
         "  track <video> --scene  Track 3D objects in MP4 via GPU BloomVision and emit SOUND video_trace JSON\n"
+        "  analyze <video>        Open-scene real-time environment/behavior analyzer + Lean 4 policy emitter\n"
         "  lint <scene.json>      Deterministic GPU-grounded UI/3D lint (0-token stdout on clean scenes)\n"
         "  preview <scene.json>   Interactive Cocoa + Metal 3 hot-reload preview window\n"
         "  run <target> [args...] Execute a discovered test/demo binary in the build directory\n",
@@ -515,6 +516,55 @@ static int cmd_track(int argc, char **argv) {
     return 0;
 }
 
+static int cmd_analyze(int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr,
+                "Usage: bloom analyze <video.mp4> [--out-json J] [--out-trace T] [--out-lean L]\n"
+                "                     [--module M] [--max-frames N] [--fps F]\n");
+        return 2;
+    }
+    const char *input_path = NULL;
+    BloomAnalyzeOpts opts = {0};
+    for (size_t ui = 0u; ui < (size_t)argc; ++ui) {
+        const char *a = argv[ui];
+        if (strcmp(a, "--out-json") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_json = argv[++ui];
+        } else if (strcmp(a, "--out-trace") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_trace_json = argv[++ui];
+        } else if (strcmp(a, "--out-lean") == 0 && ui + 1u < (size_t)argc) {
+            opts.out_lean = argv[++ui];
+        } else if (strcmp(a, "--module") == 0 && ui + 1u < (size_t)argc) {
+            opts.lean_module_name = argv[++ui];
+        } else if (strcmp(a, "--max-frames") == 0 && ui + 1u < (size_t)argc) {
+            opts.max_frames = parse_u32_clamped(argv[++ui], 256u, 1u, 256u);
+        } else if (strcmp(a, "--fps") == 0 && ui + 1u < (size_t)argc) {
+            opts.fps = (float)strtod(argv[++ui], NULL);
+        } else if (a[0] != '-' && !input_path) {
+            input_path = a;
+        } else {
+            fprintf(stderr, "Unknown or incomplete analyze option: %s\n", a);
+            return 2;
+        }
+    }
+    opts.input_path = input_path;
+    if (!opts.input_path) {
+        fprintf(stderr, "Usage: bloom analyze <video.mp4> [--out-json J] [--out-trace T] [--out-lean L]\n");
+        return 2;
+    }
+
+    BloomAnalyzeStats st = {0};
+    if (!bloom_analyze_video(&opts, &st)) {
+        fprintf(stderr, "[BLOOM analyze] Failed for '%s'\n", opts.input_path);
+        return 1;
+    }
+    printf("BLOOM ANALYZE OK: frames=%u elapsed_ms=%.2f env_mask=0x%02x beh_mask=0x%02x "
+           "hazard=%s action=%s\n",
+           st.frames_analyzed, st.elapsed_ms, st.env_mask, st.behavior_mask,
+           bloom_behavior_kind_str(st.dominant_hazard),
+           bloom_policy_action_str(st.recommended_action));
+    return 0;
+}
+
 static int cmd_preview(int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr, "Usage: bloom preview <scene.bscene.json> [--width W] [--height H]\n");
@@ -567,6 +617,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "track") == 0) {
         return cmd_track(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "analyze") == 0) {
+        return cmd_analyze(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "lint") == 0) {
         return cmd_lint(argc - 2, argv + 2);

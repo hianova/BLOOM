@@ -10,6 +10,7 @@
 #include "bloom_host.h"
 #include "bloom_sdk.h"
 #include "bloom_vision.h"
+#include "bloom_analyze.h"
 #include "bloom_ui_kit.h"
 #include "bloom_gesture.h"
 #include "bloom_camera.h"
